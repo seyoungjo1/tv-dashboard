@@ -32,6 +32,7 @@ from .sso import (COMPANY_DOMAIN, _LOCATION, SsoError, Trace, _soup, follow_sso_
 DOM = "http://dps.daesang.com"
 QUERY_URL = DOM + "/product/prdtInfoTabView.do"
 MAIN_URL = DOM + "/main.do"
+INFO_URL = DOM + "/product/prdtInfo.do"         # 예전 매크로가 쓰던 Referer
 # 원가분석 12-dbmgr.js _DPS_PARAMS 와 같은 값
 PARAMS = ("tabNm=ALL&menuOpenCss=&dtlSku=&scroll=&total_prdsch=&cate1=&cate2=&cate3="
           "&start_year=&start_month=&end_year=&end_month=&pageNum=1&mate_nm=&sku=&barcode="
@@ -288,6 +289,18 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
         r = request_chain(session, trace, "GET", get_url, referer=MAIN_URL, headers=JSON_HEADERS)
         return r, parse_response(r)
 
+    def post(phase: str) -> tuple[Any, Listing | None]:
+        """예전 엑셀 매크로(쿠키를 D1 에 넣고 쓰던 것)와 똑같은 요청 — POST · Referer prdtInfo.do · Origin."""
+        trace.phase = phase
+        r = request_chain(session, trace, "POST", QUERY_URL, parse_qsl(PARAMS, keep_blank_values=True), INFO_URL,
+                          headers={**JSON_HEADERS, "Origin": DOM}, plain_post_ok=True)
+        return r, parse_response(r)
+
+    if "Cookie" in getattr(session, "headers", {}):
+        echo("브라우저 쿠키로 조회 (예전 매크로와 같은 요청)")
+        r, got = post("cookie-post")
+        if got is not None:
+            return got, r.content
     echo("DPS 1/4 사진 목록 조회")
     r, got = get("dps-query")
     if got is None:
@@ -320,10 +333,7 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
         r, got = get("dps-query2")
     if got is None:
         echo("DPS 4/4 화면과 같은 POST 로 다시")
-        trace.phase = "dps-post"
-        r = request_chain(session, trace, "POST", QUERY_URL, parse_qsl(PARAMS, keep_blank_values=True), QUERY_URL,
-                          headers=JSON_HEADERS, plain_post_ok=True)
-        got = parse_response(r)
+        r, got = post("dps-post")
     if got is None:
         if looks_like_login(r):
             why = ("DPS 로그인 화면이 왔습니다 — DPS 가 SSO 세션을 받지 않았습니다. DPS 자체 로그인은 http 라서 비밀번호를 보내지 않았습니다")
