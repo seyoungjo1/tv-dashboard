@@ -160,3 +160,15 @@ PC (tvrun.bat → 브라우저 화면)  ──암호화된 작업──▶  GitH
 - `caldav_check.bat` 더블클릭 → 주소·아이디·비밀번호 입력
 - 옵션: `--insecure`(회사 인증서로 SSL 오류 날 때) · `--sample`(캘린더마다 이번 달 제목 5개) · `--guess 경로`(공유 DB 경로 후보 추가)
 - 결과: 계정 → 캘린더 홈 → 캘린더 목록(이번 달 건수) → 공유 DB 경로 후보별 응답 코드 → 결론
+
+## DPS 제품 사진 주소 → CSV (dps_photos.bat)
+
+원가분석(cost-analyzer)의 **제품 사진 → DPS에서 바로 가져오기**와 같은 조회
+(`POST http://dps.daesang.com/product/prdtInfoTabView.do`, 응답의 `SKU`·`RPST_IMG`)를 PC에서 돌려
+`SKU, 제품명, 사진주소` CSV(엑셀에서 바로 열리는 UTF-8)로 저장합니다. 사진 없는 SKU는 빼고, 상대경로는
+`http://dps.daesang.com`을 붙입니다 — 원가분석과 같은 규칙.
+
+- `dps_photos.bat` 더블클릭 → 조회 → 같은 폴더에 `dps_photos_YYYYMMDD.csv`.
+  - 로그인이 필요하면 쿠키를 묻습니다: 크롬에서 DPS 로그인 → F12 → Network → 아무 요청 → Request Headers의 `Cookie` 값 복사·붙여넣기. 저장하지 않습니다.
+  - 쿠키 없이 Enter 만 누르면 **브라우저 콘솔 명령**이 클립보드에 복사됩니다 → DPS 화면 F12 → Console → 붙여넣기 → Enter → CSV가 바로 내려받아집니다.
+- 파일을 bat에 끌어다 놓기: 저장해 둔 DPS 응답(텍스트/JSON)이나 원가분석 폴더의 `product_images.json` → `<이름>_photos.csv`.
