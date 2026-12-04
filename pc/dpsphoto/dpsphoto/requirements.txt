@@ -1,0 +1,7 @@
+# dpsphoto 가 쓰는 라이브러리 — 프로그램이 실행할 때 스스로 확인하고 없으면 설치한다 (cli._ensure_deps). dswcal 과 같음.
+# 형식: <pip 이름> <import 이름> [; 조건]
+pywin32 win32crypt ; sys_platform == "win32"
+requests requests
+beautifulsoup4 bs4
+cryptography cryptography
+truststore truststore ; sys_platform == "win32"

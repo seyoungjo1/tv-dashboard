@@ -1,0 +1,236 @@
+"""dpsphoto — 가짜 requests 세션으로 SSO 로그인(dswcal 과 같은 길) → DPS 사진 목록 → CSV 흐름을 밟는다.
+실행: python -m unittest discover -s tests -t .   (pc/dpsphoto 폴더에서)"""
+from __future__ import annotations
+
+import base64
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+from dpsphoto import cli, dps, sso
+
+PW = "Secret!1"
+DPS_JSON = json.dumps({"totalcount": 4, "list": [
+    {"SKU": "1000029", "PRDT_NM": "청정원 \"순창\" 고추장, 1kg", "RPST_IMG": "/upload/prdt/img/a b.jpg", "BRAND": "x"},
+    {"SKU": "1000043", "PRDT_NM": "사진 없음", "RPST_IMG": ""},
+    {"SKU": " 1000050", "PRDT_NM": "된장", "RPST_IMG": "http://dps.daesang.com/upload/b.jpg"},
+    {"SKU": "", "RPST_IMG": "/z.jpg"}]}, ensure_ascii=False)
+
+
+def _rsa_pem():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+    return pem, key
+
+
+class _Resp:
+    def __init__(self, url, status=200, body="", headers=None):
+        self.url, self.status_code, self.content, self.headers = url, status, body.encode("utf-8"), headers or {}
+
+
+class FakeSession:
+    """mode: 'sso' = SSO 로그인만으로 DPS 가 목록을 준다 · 'wake' = DPS 첫 화면의 전달 폼을 거쳐야 · 'post' = GET 은 안 되고 POST 만 ·
+    'never' = DPS 가 끝내 자기 로그인 화면(http)을 낸다"""
+
+    HANDOFF = ('<form method="post" action="http://sso.daesang.com/ssoLogin.do"><input name="eMatePTK" value="PTK1">'
+               '<input name="redirect_uri" value="http://dsp.daesang.com/"></form>')
+    DPS_LOGIN = ('<html><form method="post" action="/login/loginProc.do"><input name="userId" type="text">'
+                 '<input name="userPw" type="password"></form></html>')
+
+    def __init__(self, pem, key, mode="sso"):
+        self.pem, self.key, self.mode = pem, key, mode
+        self.headers, self.calls = {}, []
+        self.sso_ok = self.dps_ok = self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    def _decrypt(self, data):
+        from cryptography.hazmat.primitives import padding
+        from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        d = dict(data)
+        ks = self.key.decrypt(base64.b64decode(d["encsymka"]), rsa_padding.PKCS1v15()).decode("utf-8")
+        k, iv = sso.derive_key(ks)
+        dec = Cipher(algorithms.AES(k), modes.CBC(iv)).decryptor()
+        un = padding.PKCS7(128).unpadder()
+        plain = un.update(dec.update(base64.b64decode(d["pw_enc"])) + dec.finalize()) + un.finalize()
+        return d["user_id"], base64.b64decode(plain).decode("latin-1")
+
+    def _dps_allowed(self):
+        if "Cookie" in self.headers:
+            return self.headers["Cookie"] == "JSESSIONID=good"
+        return {"sso": self.sso_ok, "wake": self.dps_ok, "post": self.sso_ok, "never": False}[self.mode]
+
+    def request(self, method, url, data=None, headers=None, timeout=None, allow_redirects=True):
+        assert allow_redirects is False
+        self.calls.append((method, url, data, headers or {}))
+        p = urlsplit(url)
+        host, path, q = p.hostname, p.path, parse_qs(p.query, keep_blank_values=True)
+        if host == "dsin.daesang.com" and path == "/sso/auth":
+            return _Resp(url, 200, '<form id="signin-form" method="post" action="/sso/login">'
+                         '<input name="encsymka"><input name="c_r_t" value="CSRF1"><input name="user_id">'
+                         '<input name="user_id_enc"><input name="pw_enc"></form><input id="public-key" value="%s">' % self.pem)
+        if host == "dsin.daesang.com" and path == "/sso/login" and method == "POST":
+            assert p.scheme == "https"
+            if self._decrypt(data) != ("me", PW):
+                return _Resp(url, 200, '<form id="signin-form" method="post"></form>틀립니다')
+            self.sso_ok = True
+            return _Resp(url, 200, self.HANDOFF)
+        if host == "sso.daesang.com" and path == "/ssoLogin.do":
+            return _Resp(url, 302, "", {"Location": "http://dsp.daesang.com/"})
+        if host == "dsp.daesang.com":
+            return _Resp(url, 200, "<html>home</html>")
+        if host == "dps.daesang.com" and path == "/main.do":
+            if self.mode == "wake" and self.sso_ok:     # DPS 의 SSO 연결: 숨은 칸만 있는 폼을 스스로 보내는 화면
+                return _Resp(url, 200, '<body onload="document.f.submit()"><form name="f" method="post" '
+                             'action="http://sso.daesang.com/agent/ssoCheck.do"><input type="hidden" name="returnUrl" '
+                             'value="http://dps.daesang.com/sso/callback.do"></form></body>')
+            return _Resp(url, 200, self.DPS_LOGIN if self.mode == "never" else "<html>dps main</html>")
+        if host == "sso.daesang.com" and path == "/agent/ssoCheck.do" and method == "POST":
+            assert self.sso_ok and dict(data)["returnUrl"].endswith("/sso/callback.do")
+            return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/sso/callback.do?token=T1"})
+        if host == "dps.daesang.com" and path == "/sso/callback.do":
+            self.dps_ok = True
+            return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/main.do"})
+        if host == "dps.daesang.com" and path == "/product/prdtInfoTabView.do":
+            form = q if method == "GET" else {k: [v] for k, v in data}
+            assert form["rowCount"] == ["10000"] and form["tabNm"] == ["ALL"]
+            if method == "GET" and self.mode == "post":
+                return _Resp(url, 405, "<html>Method Not Allowed</html>")
+            if self._dps_allowed():
+                return _Resp(url, 200, DPS_JSON, {"Content-Type": "application/json;charset=UTF-8"})
+            return _Resp(url, 200, self.DPS_LOGIN, {"Content-Type": "text/html"})
+        if host == "dps.daesang.com" and path == "/login/loginProc.do":
+            raise AssertionError("DPS 자체 로그인(http)에 비밀번호를 보내면 안 된다")
+        raise AssertionError("뜻밖의 요청 %s %s" % (method, url))
+
+    def assert_no_plain_password(self, tc):
+        for method, url, data, _ in self.calls:
+            blob = url + json.dumps(data or [], ensure_ascii=False)
+            tc.assertNotIn(PW, blob, "비밀번호 원문이 요청에 실렸다: %s" % url)
+            if data and any(k in ("pw_enc", "encsymka") for k, _ in data):
+                tc.assertTrue(url.startswith("https://"))
+
+
+class FlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pem, cls.key = _rsa_pem()
+
+    def _run(self, mode, **kw):
+        s = FakeSession(self.pem, self.key, mode)
+        logins = []
+        try:
+            res = dps.run("me", kw.pop("pw", PW), session=s, on_login=lambda: logins.append(1), **kw)
+        finally:
+            s.assert_no_plain_password(self)
+            self.assertTrue(s.closed)
+        return res, s, logins
+
+    def _check_rows(self, res):
+        rows = res.listing.rows
+        self.assertEqual(sorted(rows), ["1000029", "1000050"])
+        self.assertEqual(rows["1000029"], ("1000029", "http://dps.daesang.com/upload/prdt/img/a%20b.jpg", '청정원 "순창" 고추장, 1kg'))
+        self.assertEqual(rows["1000050"][1], "http://dps.daesang.com/upload/b.jpg")
+        self.assertEqual(res.listing.total, 4)
+        self.assertIn("PRDT_NM", res.listing.keys)
+
+    def test_sso_session_accepted(self):
+        res, s, logins = self._run("sso")
+        self._check_rows(res)
+        self.assertEqual(logins, [1])
+        self.assertEqual(sum(1 for c in s.calls if "prdtInfoTabView" in c[1]), 1)
+
+    def test_needs_dps_wake(self):
+        res, s, _ = self._run("wake")
+        self._check_rows(res)
+        self.assertTrue(any("/agent/ssoCheck.do" in c[1] and c[0] == "POST" for c in s.calls))
+
+    def test_post_only(self):
+        res, s, _ = self._run("post")
+        self._check_rows(res)
+        self.assertEqual(s.calls[-1][0], "POST")
+
+    def test_never_stops_without_sending_password(self):
+        with self.assertRaises(sso.SsoError) as cm:
+            self._run("never")
+        e = cm.exception
+        self.assertIn("DPS 로그인 화면", str(e))
+        self.assertTrue(e.body)
+        self.assertTrue(e.result.login_ok)
+        self.assertTrue(any(r[0] == "dps-post" for r in e.result.trace.rows()))
+
+    def test_wrong_password(self):
+        with self.assertRaises(sso.SsoError) as cm:
+            self._run("sso", pw="nope")
+        self.assertFalse(cm.exception.result.login_ok)
+
+    def test_cookie_only(self):
+        s = FakeSession(self.pem, self.key, "never")
+        res = dps.run("", "", session=s, cookie="JSESSIONID=good")
+        self._check_rows(res)
+        self.assertFalse(any("dsin" in c[1] for c in s.calls))
+
+
+class FileTests(unittest.TestCase):
+    def test_csv_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = dps.save_csv({"2": ("2", "http://x/2.jpg", "가, \"나\""), "1": ("1", "http://x/1.jpg", "")}, Path(d) / "a" / "o.csv")
+            raw = p.read_bytes()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+            rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
+            self.assertEqual(rows, [["SKU", "사진주소", "제품명"], ["1", "http://x/1.jpg", ""], ["2", "http://x/2.jpg", '가, "나"']])
+
+    def test_convert_product_images_and_raw(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = Path(d) / "product_images.json"
+            a.write_text('{"1000029":"http://dps.daesang.com/u/a.jpg"}', encoding="utf-8")
+            b = Path(d) / "saved.txt"
+            b.write_text('{"SKU":"7","PRDT_NM":"햇반","RPST_IMG":"/u/7.jpg"},{"SKU":"8","RPST_IMG":""}', encoding="cp949")
+            self.assertEqual(dps.convert_file(a)[1], 1)
+            p, n = dps.convert_file(b)
+            self.assertEqual(n, 1)
+            self.assertIn("7,http://dps.daesang.com/u/7.jpg,햇반", p.read_text(encoding="utf-8-sig"))
+
+    def test_console_snippet_is_ascii(self):
+        s = dps.console_snippet()
+        s.encode("ascii")
+        self.assertIn("\\uc0ac\\uc9c4", s)          # 사진
+
+
+class CliTests(unittest.TestCase):
+    def test_quiet_without_account(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "ROOT", Path(d)):
+            self.assertEqual(cli.cmd_fetch(True, Path(d) / "o.csv"), 2)
+
+    def test_fresh_account_saved_after_login_and_csv_written(self):
+        pem, key = _rsa_pem()
+        s = FakeSession(pem, key, "sso")
+        saved = []
+        real_run = dps.run
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cli, "ROOT", Path(d)), \
+                mock.patch.object(cli, "ask_account", return_value=("me", PW)), \
+                mock.patch("dpsphoto.account.save", side_effect=lambda root, u, p: saved.append(u) or {"path": "x"}), \
+                mock.patch.object(dps, "run", side_effect=lambda *a, **k: real_run(*a, session=s, **k)):
+            rc = cli.cmd_fetch(False, Path(d) / "o.csv")
+            self.assertEqual(rc, 0)
+            self.assertEqual(saved, ["me"])
+            self.assertIn("1000029", (Path(d) / "o.csv").read_text(encoding="utf-8-sig"))
+
+    def test_out_path(self):
+        self.assertEqual(cli.out_path("C:/x/y.csv").name, "y.csv")
+        self.assertEqual(cli.out_path("sub").name, "dps_photos.csv")
+
+
+if __name__ == "__main__":
+    unittest.main()

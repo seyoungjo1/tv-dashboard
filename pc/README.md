@@ -161,17 +161,20 @@ PC (tvrun.bat → 브라우저 화면)  ──암호화된 작업──▶  GitH
 - 옵션: `--insecure`(회사 인증서로 SSL 오류 날 때) · `--sample`(캘린더마다 이번 달 제목 5개) · `--guess 경로`(공유 DB 경로 후보 추가)
 - 결과: 계정 → 캘린더 홈 → 캘린더 목록(이번 달 건수) → 공유 DB 경로 후보별 응답 코드 → 결론
 
-## DPS 제품 사진 주소 → CSV (dps_photos.bat)
+## DPS 제품 사진 주소 → CSV (dpsphoto/dps_photos.bat)
 
-원가분석(cost-analyzer)의 **제품 사진 → DPS에서 바로 가져오기**와 같은 조회
-(`POST http://dps.daesang.com/product/prdtInfoTabView.do`, 응답의 `SKU`·`RPST_IMG`)를 PC에서 돌려
-`SKU, 제품명, 사진주소` CSV(엑셀에서 바로 열리는 UTF-8)로 저장합니다. 사진 없는 SKU는 빼고, 상대경로는
-`http://dps.daesang.com`을 붙입니다 — 원가분석과 같은 규칙.
+원가분석(cost-analyzer)의 **제품 사진 → DPS에서 바로 가져오기**와 같은 조회(`http://dps.daesang.com/product/prdtInfoTabView.do`,
+응답의 `SKU`·`RPST_IMG`)를 **회사 SSO 로그인**으로 돌려 `dps_photos.csv`(SKU, 사진주소, 제품명 — 엑셀에서 바로 열리는 UTF-8)로 저장합니다.
+로그인은 **dswcal**(cost-analyzer 레포 `claude/stoic-babbage-60icda` 브랜치, 그룹웨어 일정 JSON 받는 프로그램)의 `sso.py` 를 그대로 가져왔습니다:
+dsin 로그인 페이지 → 공개키로 비밀번호 암호화 → SSO 전달 폼. 그 세션으로 DPS 를 조회합니다.
 
-- `dps_photos.bat` 더블클릭 → 조회 → 같은 폴더에 `dps_photos_YYYYMMDD.csv`.
-  - 로그인이 필요하면 **DPS 아이디·비밀번호**를 묻습니다(비밀번호는 화면에 안 보이고 저장하지 않음).
-    로그인 화면의 입력칸(아이디·비밀번호·숨은칸)을 읽어 채워 로그인한 뒤 같은 세션으로 조회합니다.
-  - 자동 로그인이 안 되면 **로그인 화면 진단**(입력칸 이름·보내는 주소·암호화 여부, 입력값은 빼고)을 출력합니다 — 그대로 보내 주면 맞춰 고칩니다.
-  - 그다음 대안으로 브라우저 쿠키를 묻습니다: 크롬 DPS 화면 → F12 → Network → 아무 요청 → Request Headers의 `Cookie` 값.
-  - 그것도 Enter 로 넘기면 **브라우저 콘솔 명령**이 클립보드에 복사됩니다 → DPS 화면 F12 → Console → 붙여넣기 → Enter → CSV가 바로 내려받아집니다.
-- 파일을 bat에 끌어다 놓기: 저장해 둔 DPS 응답(텍스트/JSON)이나 원가분석 폴더의 `product_images.json` → `<이름>_photos.csv`.
+- `pc/dpsphoto` 폴더를 통째로 PC 에 두고 `dps_photos.bat` 더블클릭 (Windows + 파이썬 3.11 이상. 처음엔 venv 와 라이브러리를 스스로 설치).
+  - 처음 한 번 회사 SSO 아이디·비밀번호를 묻고, **SSO 로그인이 되면** Windows DPAPI 로 암호화해 `account.json` 에 저장(이 PC 의 이 Windows 계정에서만 풀림). 다음부터는 묻지 않음.
+  - `dps_photos.bat /q` — 묻지 않고 받기만, pause 없음 → **작업 스케줄러**에 등록. 종료 코드 0 저장 · 1 실패 · 2 저장된 계정 없음.
+  - `dps_photos.bat account` — 비밀번호를 바꿨을 때 다시 저장 (`account clear` 로 지움).
+  - 저장 파일이나 원가분석 `product_images.json` 을 bat 에 끌어다 놓으면 `<이름>_photos.csv`.
+- DPS 로 가는 길: 조회(GET) → 목록이 아니면 DPS 첫 화면(main.do)의 전달 폼·이동을 따라가 다시 → 그래도 안 되면 화면과 같은 POST.
+  **DPS 자체 로그인 화면이 나와도 거기에는 비밀번호를 보내지 않습니다**(http 라서). 끝내 안 되면 진단(단계·주소·상태 코드)을 화면에 보여 주고
+  `out/last_response.html` 에 응답을 남긴 뒤, 브라우저 쿠키 → 브라우저 콘솔 명령(F12 Console 에 붙여넣으면 같은 CSV 내려받기) 순서로 이어 갑니다.
+- 로그 `out/dpsphoto.log` 에는 단계·주소·상태 코드만 — 비밀번호·쿠키는 어디에도 적지 않습니다.
+- 테스트: `cd pc/dpsphoto && python -m unittest discover -s tests -t .` (가짜 SSO·DPS 서버로 전체 흐름)
