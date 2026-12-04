@@ -116,6 +116,7 @@ class Listing:
     rows: dict[str, tuple[str, str, str]]
     total: int
     keys: list[str]          # 목록 한 줄의 칸 이름 (값은 뺌) — 제품명 칸이 무엇인지 확인용
+    items: list[dict] = field(default_factory=list)   # DPS 가 준 목록 그대로 (사진 없는 SKU 포함) — 전체 데이터 CSV 용
 
 
 def parse_response(r: Any) -> Listing | None:
@@ -134,7 +135,7 @@ def parse_response(r: Any) -> Listing | None:
         except (TypeError, ValueError):
             total = len(items)
         first = next((it for it in items if isinstance(it, dict)), {})
-        return Listing(rows_from_list(items), total, list(first.keys()))
+        return Listing(rows_from_list(items), total, list(first.keys()), [it for it in items if isinstance(it, dict)])
     if '"SKU"' in text and "RPST_IMG" in text:
         rows = rows_from_text(text)
         if rows:
@@ -535,6 +536,45 @@ def save_csv(rows: dict[str, tuple[str, str, str]], path: Path) -> Path:
             w.writerow(rows[k][:2])                 # 제품명은 화면 표시용 — CSV 는 SKU·사진주소 두 칸
     os.replace(tmp, path)
     return path
+
+
+def all_path(out: Path) -> Path:
+    """사진 CSV 옆의 전체 데이터 CSV — dps_photos.csv → dps_photos_all.csv"""
+    out = Path(out)
+    return out.with_name(out.stem + "_all" + (out.suffix or ".csv"))
+
+
+def _cell(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, ensure_ascii=False)
+    return str(v)
+
+
+def save_all_csv(items: list[dict], path: Path) -> tuple[Path, int, int]:
+    """DPS 목록의 모든 칸 · 모든 줄(사진 없는 SKU 포함)을 그대로 — 안에 어떤 데이터가 있는지 보려고.
+    칸 순서: SKU, 사진주소(RPST_IMG 를 전체 주소로), 그다음 DPS 가 준 순서. → (경로, 줄 수, 칸 수)"""
+    cols: list[str] = []
+    for it in items:
+        for k in it:
+            if k not in cols:
+                cols.append(k)
+    head = (["SKU"] if "SKU" in cols else []) + ["사진주소"] + [c for c in cols if c != "SKU"]
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(head)
+        for it in sorted(items, key=lambda x: re.sub(r"\s", "", str(x.get("SKU") or ""))):
+            row = {k: _cell(v) for k, v in it.items()}
+            if "SKU" in row:
+                row["SKU"] = re.sub(r"\s", "", row["SKU"])
+            row["사진주소"] = full_url(it.get("RPST_IMG"))
+            w.writerow([row.get(c, "") for c in head])
+    os.replace(tmp, path)
+    return path, len(items), len(head)
 
 
 def save_names(rows: dict[str, tuple[str, str, str]], path: Path) -> None:

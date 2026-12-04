@@ -164,7 +164,8 @@ PC (tvrun.bat → 브라우저 화면)  ──암호화된 작업──▶  GitH
 ## DPS 제품 사진 주소 → CSV (dpsphoto/dps_photos.bat)
 
 원가분석(cost-analyzer)의 **제품 사진 → DPS에서 바로 가져오기**와 같은 조회(`http://dps.daesang.com/product/prdtInfoTabView.do`,
-응답의 `SKU`·`RPST_IMG`)를 **회사 SSO 로그인**으로 돌려 `dps_photos.csv`(SKU, 사진주소 두 칸 — 엑셀에서 바로 열리는 UTF-8. 제품명(MATE_NM)은 화면 표·검색에만)로 저장합니다.
+응답의 `SKU`·`RPST_IMG`)를 **회사 SSO 로그인**으로 돌려 `dps_photos.csv`(SKU, 사진주소 두 칸 — 엑셀에서 바로 열리는 UTF-8. 제품명(MATE_NM)은 화면 표·검색에만).
+  같이 `dps_photos_all.csv` 에 **DPS 목록의 모든 칸·모든 줄**(사진 없는 SKU 포함, 맨 앞 SKU·사진주소)을 저장 — 화면 [전체 데이터 CSV]로 저장합니다.
 로그인은 **dswcal**(cost-analyzer 레포 `claude/stoic-babbage-60icda` 브랜치, 그룹웨어 일정 JSON 받는 프로그램)의 `sso.py` 를 그대로 가져왔습니다:
 dsin 로그인 페이지 → 공개키로 비밀번호 암호화 → SSO 전달 폼. 그 세션으로 DPS 를 조회합니다.
 

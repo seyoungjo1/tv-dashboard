@@ -321,6 +321,13 @@ class UiTests(unittest.TestCase):
             self.assertEqual(rows["rows"][0][2], "된장")
             with open(Path(d) / "sub" / "dps_photos.csv", encoding="utf-8-sig") as f:
                 self.assertEqual(next(csv.reader(f)), ["SKU", "사진주소"])
+            self.assertEqual((r["all_rows"], r["all_cols"]), (4, 6))           # 사진 없는 SKU 까지 모든 줄 · 모든 칸
+            with open(Path(d) / "sub" / "dps_photos_all.csv", encoding="utf-8-sig") as f:
+                allrows = list(csv.reader(f))
+            self.assertEqual(allrows[0][:3], ["SKU", "사진주소", "PRDT_NM"])
+            self.assertEqual(set(allrows[0]), {"SKU", "사진주소", "PRDT_NM", "RPST_IMG", "BRAND", "MATE_NM"})
+            self.assertEqual([x[0] for x in allrows[1:]], ["", "1000029", "1000043", "1000050"])
+            self.assertTrue(api.state()["last"]["all_exists"])
             self.assertEqual(api.state()["last"]["rows"], 2)
             with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "never")):
                 _, r = api.dispatch("POST", "/api/fetch", {}, {})

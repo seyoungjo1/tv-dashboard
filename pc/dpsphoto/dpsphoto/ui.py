@@ -10,6 +10,7 @@
   GET  /api/rows?q=&limit=  만든 CSV 의 줄 (화면 표·사진 미리보기)
   GET  /api/snippet         브라우저 콘솔 명령 (마지막 수단)
   GET  /csv                 만든 CSV 내려받기
+  GET  /csv/all             전체 데이터 CSV (DPS 목록의 모든 칸·모든 줄) 내려받기
   GET  /api/log             최근 진행 줄
 비밀번호·쿠키는 응답에도 로그에도 넣지 않는다.
 """
@@ -64,7 +65,9 @@ class Api:
 
         cfg = settings.load(self.root)
         out = self.out()
-        last: dict[str, Any] = {"path": str(out), "exists": out.is_file()}
+        from .dps import all_path
+
+        last: dict[str, Any] = {"path": str(out), "exists": out.is_file(), "all_exists": all_path(out).is_file()}
         if out.is_file():
             st = out.stat()
             last["saved_at"] = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
@@ -152,17 +155,22 @@ class Api:
         try:
             p = dps.save_csv(lst.rows, out)
             dps.save_names(lst.rows, self.root / "out" / "names.json")
+            all_info = dps.save_all_csv(lst.items, dps.all_path(out)) if lst.items else None
         except OSError as e:
             echo("저장 실패: %s" % e)
             return {"ok": False, "error": "받기는 됐으나 %s 에 저장하지 못했습니다: %s" % (out, e)}
         named = sum(1 for r in lst.rows.values() if r[2])
         echo("저장했습니다: %s (전체 %d개 중 사진 있는 SKU %d개)" % (p, lst.total, len(lst.rows)))
+        if all_info:
+            echo("전체 데이터도 저장했습니다: %s (%d줄 × %d칸)" % all_info)
         log.info("ui saved %s rows=%d total=%d keys=%s", p, len(lst.rows), lst.total, ",".join(lst.keys))
         if res.password_notice:
             self.notice = res.password_notice
             echo("!! 비밀번호 변경 안내창이 떴습니다: %s — 회사 비밀번호를 바꾼 뒤 위의 [비밀번호 변경] 으로 저장된 것도 바꾸세요" % res.password_notice)
         return {"ok": True, "path": str(p), "rows": len(lst.rows), "total": lst.total, "named": named, "keys": lst.keys,
-                "requests": len(res.trace.steps), "notes": res.notes, "password_notice": res.password_notice}
+                "requests": len(res.trace.steps), "notes": res.notes, "password_notice": res.password_notice,
+                "all_path": str(all_info[0]) if all_info else "", "all_rows": all_info[1] if all_info else 0,
+                "all_cols": all_info[2] if all_info else 0}
 
     def rows(self, q: str, limit: int) -> dict[str, Any]:
         out = self.out()
@@ -248,8 +256,10 @@ def make_handler(api: Api):
                 if not f.exists():
                     return self._send(500, "ui.html 이 없습니다.", "text/plain; charset=utf-8")
                 return self._send(200, f.read_bytes(), "text/html; charset=utf-8")
-            if method == "GET" and u.path == "/csv":
-                out = api.out()
+            if method == "GET" and u.path in ("/csv", "/csv/all"):
+                from .dps import all_path
+
+                out = api.out() if u.path == "/csv" else all_path(api.out())
                 if not out.is_file():
                     return self._send(404, "아직 만든 CSV 가 없습니다.", "text/plain; charset=utf-8")
                 return self._send(200, out.read_bytes(), "text/csv; charset=utf-8",
