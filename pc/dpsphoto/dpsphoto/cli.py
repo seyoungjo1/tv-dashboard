@@ -1,10 +1,10 @@
 """명령줄 진입점 — python -m dpsphoto  (dps_photos.bat 이 부른다)
 
-  (인수 없음)        저장된 회사 계정으로 SSO 로그인 → DPS 사진 목록 → dps_photos.csv
-                     계정이 없으면 아이디·비밀번호를 묻고, SSO 로그인이 되면 Windows DPAPI 로 암호화해 저장한다
-                     실패하면 진단(단계·주소·상태 코드)을 보여 주고 쿠키 / 브라우저 콘솔 명령으로 이어 간다
+  (인수 없음)        화면 — 브라우저에 ui.html (127.0.0.1 로컬 서버): 계정 저장 · 저장 경로 · 지금 받기 · 받은 목록(사진) 보기
+  fetch              글자 화면으로 받기: 계정이 없으면 묻고, SSO 로그인이 되면 Windows DPAPI 로 암호화해 저장한다
+                     실패하면 진단(단계·주소·상태 코드·화면 요약)을 보여 주고 쿠키 / 브라우저 콘솔 명령으로 이어 간다
   /q                 묻지 않고 받기만 (작업 스케줄러용). 종료 코드 0 저장 · 1 로그인/받기 실패 · 2 저장된 계정 없음
-  --out 경로          저장할 곳 — 폴더면 그 안에 dps_photos.csv, 파일 이름까지면 그 파일 (기본: 프로그램 폴더)
+  --out 경로          저장할 곳 — 폴더면 그 안에 dps_photos.csv, 파일 이름까지면 그 파일 (기본: 화면에서 정한 경로, 없으면 프로그램 폴더)
   account [clear]    회사 계정 다시 저장 / 지우기
   <파일>             저장해 둔 DPS 응답이나 원가분석 product_images.json → <이름>_photos.csv (bat 에 끌어다 놓기)
   ※ 한 일을 out/dpsphoto.log 에 적는다 (단계·주소·상태 코드만 — 비밀번호·쿠키는 안 적는다)
@@ -78,14 +78,9 @@ def _ensure_deps(echo: Any = print) -> None:
 
 
 def out_path(arg: str) -> Path:
-    if not arg:
-        return ROOT / CSV_NAME
-    p = Path(arg)
-    if not p.is_absolute():
-        p = ROOT / p
-    if p.suffix.lower() != ".csv":
-        p = p / CSV_NAME
-    return p
+    from . import settings
+
+    return settings.output_path(ROOT, arg)
 
 
 def ask_account() -> tuple[str, str]:
@@ -137,7 +132,24 @@ def print_trace(res: Any) -> None:
         print("  %-12s %-4s %s  %s" % (phase, method, url, status))
     for n in res.notes:
         print("  · %s" % n)
+    for line in summary_lines(res):
+        print(line)
     print("─" * 60)
+
+
+def summary_lines(res: Any) -> list[str]:
+    """DPS·포털 단계에서 받은 화면들의 요약 (값·비밀번호 없음) — 어디서 막혔는지 보려고."""
+    from . import dps
+    from .sso import safe_url_names
+
+    out, seen = [], set()
+    for phase, url, r in res.trace.pages:
+        if not (phase.startswith("dps") or phase.startswith("portal")) or url in seen:
+            continue
+        seen.add(url)
+        out.append("  [%s] %s  %s" % (phase, safe_url_names(url), getattr(r, "status_code", "")))
+        out += ["      " + x for x in dps.page_summary(r)]
+    return out
 
 
 def to_clipboard(text: str) -> bool:
@@ -275,7 +287,13 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] == "account":
         return cmd_account(clear=len(args) > 1 and args[1] == "clear")
     quiet = any(a.lower() in ("/q", "--quiet", "-q") for a in args)
-    out = ""
+    if not quiet and (not args or args[0] == "ui"):
+        from .ui import serve
+
+        return serve(ROOT, open_browser="--no-browser" not in args)
+    from . import settings
+
+    out = str(settings.load(ROOT).get("output_path") or "")
     if "--out" in args:
         i = args.index("--out")
         out = args[i + 1] if i + 1 < len(args) else ""

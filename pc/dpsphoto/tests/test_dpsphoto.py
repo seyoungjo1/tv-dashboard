@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from dpsphoto import cli, dps, sso
+from dpsphoto import account, cli, dps, sso, ui
 
 PW = "Secret!1"
 DPS_JSON = json.dumps({"totalcount": 4, "list": [
@@ -68,14 +68,17 @@ class FakeSession:
     def _dps_allowed(self):
         if "Cookie" in self.headers:
             return self.headers["Cookie"] == "JSESSIONID=good"
-        return {"sso": self.sso_ok, "wake": self.dps_ok, "post": self.sso_ok, "never": False}[self.mode]
+        return {"sso": self.sso_ok, "wake": self.dps_ok, "portal": self.dps_ok, "post": self.sso_ok, "never": False}[self.mode]
 
     def request(self, method, url, data=None, headers=None, timeout=None, allow_redirects=True):
         assert allow_redirects is False
         self.calls.append((method, url, data, headers or {}))
         p = urlsplit(url)
         host, path, q = p.hostname, p.path, parse_qs(p.query, keep_blank_values=True)
+        if host == "dsin.daesang.com" and path in ("", "/") and self.mode == "never":
+            return _Resp(url, 200, "<html><title>대상 SSO</title>포털 홈</html>")
         if host == "dsin.daesang.com" and path == "/sso/auth":
+            self.client = q.get("client_id", [""])[0]
             return _Resp(url, 200, '<form id="signin-form" method="post" action="/sso/login">'
                          '<input name="encsymka"><input name="c_r_t" value="CSRF1"><input name="user_id">'
                          '<input name="user_id_enc"><input name="pw_enc"></form><input id="public-key" value="%s">' % self.pem)
@@ -84,17 +87,30 @@ class FakeSession:
             if self._decrypt(data) != ("me", PW):
                 return _Resp(url, 200, '<form id="signin-form" method="post"></form>틀립니다')
             self.sso_ok = True
+            if getattr(self, "client", "") == "dps_client":       # DPS 가 보낸 SSO 로그인 → 코드 들고 DPS 로
+                return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/sso/callback.do?code=C1"})
             return _Resp(url, 200, self.HANDOFF)
         if host == "sso.daesang.com" and path == "/ssoLogin.do":
             return _Resp(url, 302, "", {"Location": "http://dsp.daesang.com/"})
+        if host == "dsp.daesang.com" and path == "/portal.nsf/FirstPage/Portal_10" and self.mode == "portal":
+            return _Resp(url, 200, '<frameset><frame src="/portal.nsf/menu?OpenForm"><frame src="/logout.nsf"></frameset>')
+        if host == "dsp.daesang.com" and path == "/portal.nsf/menu":
+            return _Resp(url, 200, '<a href="#" onclick="window.open(\'http://dps.daesang.com/sso/entry.do?from=portal\')">DPS</a>'
+                         '<img src="/img/dps_logo.gif">')
+        if host == "dsp.daesang.com" and path == "/logout.nsf":
+            raise AssertionError("로그아웃 프레임을 열면 안 된다")
         if host == "dsp.daesang.com":
             return _Resp(url, 200, "<html>home</html>")
+        if host == "dps.daesang.com" and path == "/sso/entry.do":     # DPS 의 SSO 입구 → http dsin 으로
+            return _Resp(url, 302, "", {"Location": "http://dsin.daesang.com/sso/auth?client_id=dps_client&redirect_uri=x"})
         if host == "dps.daesang.com" and path == "/main.do":
             if self.mode == "wake" and self.sso_ok:     # DPS 의 SSO 연결: 숨은 칸만 있는 폼을 스스로 보내는 화면
                 return _Resp(url, 200, '<body onload="document.f.submit()"><form name="f" method="post" '
                              'action="http://sso.daesang.com/agent/ssoCheck.do"><input type="hidden" name="returnUrl" '
                              'value="http://dps.daesang.com/sso/callback.do"></form></body>')
-            return _Resp(url, 200, self.DPS_LOGIN if self.mode == "never" else "<html>dps main</html>")
+            if self.mode == "never":                    # 실제로 본 모양: DPS 첫 화면이 dsin 홈으로 보낸다
+                return _Resp(url, 200, '<script>alert("로그인이 필요합니다");location.href="http://dsin.daesang.com";</script>')
+            return _Resp(url, 200, "<html>dps main</html>")
         if host == "sso.daesang.com" and path == "/agent/ssoCheck.do" and method == "POST":
             assert self.sso_ok and dict(data)["returnUrl"].endswith("/sso/callback.do")
             return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/sso/callback.do?token=T1"})
@@ -108,6 +124,8 @@ class FakeSession:
                 return _Resp(url, 405, "<html>Method Not Allowed</html>")
             if self._dps_allowed():
                 return _Resp(url, 200, DPS_JSON, {"Content-Type": "application/json;charset=UTF-8"})
+            if self.mode == "never":
+                return _Resp(url, 200, '<script>location.href="http://dsin.daesang.com";</script>', {"Content-Type": "text/html;charset=UTF-8"})
             return _Resp(url, 200, self.DPS_LOGIN, {"Content-Type": "text/html"})
         if host == "dps.daesang.com" and path == "/login/loginProc.do":
             raise AssertionError("DPS 자체 로그인(http)에 비밀번호를 보내면 안 된다")
@@ -155,6 +173,15 @@ class FlowTests(unittest.TestCase):
         self._check_rows(res)
         self.assertTrue(any("/agent/ssoCheck.do" in c[1] and c[0] == "POST" for c in s.calls))
 
+    def test_portal_link_then_dsin_relogin(self):
+        res, s, _ = self._run("portal")
+        self._check_rows(res)
+        urls = [c[1] for c in s.calls]
+        self.assertTrue(any("/portal.nsf/menu" in u for u in urls))
+        self.assertTrue(any(u.startswith("https://dsin.daesang.com/sso/auth?client_id=dps_client") for u in urls))
+        self.assertEqual(sum(1 for c in s.calls if c[0] == "POST" and "dsin" in c[1]), 2)     # 처음 + DPS 용 한 번 더
+        self.assertFalse(any("dps_logo" in u for u in urls))
+
     def test_post_only(self):
         res, s, _ = self._run("post")
         self._check_rows(res)
@@ -164,7 +191,9 @@ class FlowTests(unittest.TestCase):
         with self.assertRaises(sso.SsoError) as cm:
             self._run("never")
         e = cm.exception
-        self.assertIn("DPS 로그인 화면", str(e))
+        self.assertIn("형식 모름", str(e))
+        summaries = [dps.page_summary(r) for _, _, r in e.result.trace.pages]
+        self.assertTrue(any("이동: http://dsin.daesang.com" in line for sm in summaries for line in sm))
         self.assertTrue(e.body)
         self.assertTrue(e.result.login_ok)
         self.assertTrue(any(r[0] == "dps-post" for r in e.result.trace.rows()))
@@ -230,6 +259,30 @@ class CliTests(unittest.TestCase):
     def test_out_path(self):
         self.assertEqual(cli.out_path("C:/x/y.csv").name, "y.csv")
         self.assertEqual(cli.out_path("sub").name, "dps_photos.csv")
+
+
+class UiTests(unittest.TestCase):
+    def test_fetch_rows_setting_and_failure(self):
+        pem, key = _rsa_pem()
+        acct = account.Account(user_id="me", password=PW)
+        with tempfile.TemporaryDirectory() as d, mock.patch("dpsphoto.account.load", return_value=acct):
+            api = ui.Api(Path(d))
+            self.assertTrue(api.setting({"output_path": "sub"})["ok"])
+            with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "portal")):
+                code, r = api.dispatch("POST", "/api/fetch", {}, {})
+            self.assertEqual((code, r["ok"], r["rows"], r["total"]), (200, True, 2, 4))
+            self.assertTrue((Path(d) / "sub" / "dps_photos.csv").is_file())
+            _, rows = api.dispatch("GET", "/api/rows", {"q": ["된장"]}, {})
+            self.assertEqual([x[0] for x in rows["rows"]], ["1000050"])
+            self.assertEqual(api.state()["last"]["rows"], 2)
+            with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "never")):
+                _, r = api.dispatch("POST", "/api/fetch", {}, {})
+            self.assertFalse(r["ok"])
+            self.assertTrue(r["login_ok"] and r["trace"] and r["summary"])
+            self.assertNotIn(PW, json.dumps(r, ensure_ascii=False))
+            with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "never")):
+                _, r = api.dispatch("POST", "/api/fetch", {}, {"cookie": "Cookie: JSESSIONID=good"})
+            self.assertTrue(r["ok"])
 
 
 if __name__ == "__main__":

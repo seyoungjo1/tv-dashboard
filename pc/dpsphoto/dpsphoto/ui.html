@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dpsphoto — DPS 제품 사진 주소 받기</title>
+<style>
+  :root{--bg:#f4f6f8;--card:#fff;--line:#d8dee5;--txt:#1d2733;--mut:#5f6b7a;--p:#1f6feb;--ok:#1a7f37;--bad:#b42318;--mono:Consolas,"D2Coding",monospace}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 "Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:12px 20px;display:flex;align-items:baseline;gap:12px}
+  header h1{margin:0;font-size:18px}
+  header .ver{color:var(--mut);font-size:12px}
+  main{max-width:1040px;margin:0 auto;padding:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-bottom:14px}
+  .card h3{margin:0 0 8px;font-size:15px}
+  .hint{color:var(--mut);font-size:13px}
+  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+  input{padding:6px 8px;border:1px solid var(--line);border-radius:5px;font:inherit}
+  .btn{padding:6px 12px;border:1px solid var(--line);border-radius:5px;background:#fff;cursor:pointer;font:inherit;color:inherit;text-decoration:none;display:inline-block}
+  .btn.p{background:var(--p);border-color:var(--p);color:#fff}
+  .btn:disabled{opacity:.5;cursor:default}
+  .bad{color:var(--bad)} .ok{color:var(--ok)}
+  .msg{margin-top:8px;min-height:1.4em;font-size:13px}
+  pre.log{background:#0f172a;color:#d7e0ea;border-radius:6px;padding:10px;font:12px/1.45 var(--mono);height:200px;overflow:auto;margin:8px 0 0;white-space:pre-wrap}
+  pre.diag{background:#fff8f7;border:1px solid #f3c2bd;color:#3b1d1a;border-radius:6px;padding:10px;font:12px/1.45 var(--mono);max-height:640px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}
+  code{font-family:var(--mono);font-size:12px;background:#eef1f4;padding:1px 4px;border-radius:3px}
+  label.sm{font-size:13px;color:var(--mut)}
+  .notice{margin-top:8px;padding:8px 10px;border:1px solid #f2c200;background:#fff8dc;border-radius:6px;font-size:13px}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:middle}
+  th{background:#f7f9fb;font-weight:600;position:sticky;top:0}
+  td.img{width:64px} td.img img{width:56px;height:56px;object-fit:contain;background:#fafafa;border:1px solid var(--line);border-radius:4px}
+  td.url{font-family:var(--mono);font-size:11px;word-break:break-all;color:var(--mut)}
+  .tablewrap{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-top:8px}
+  .tablewrap table{margin:0}
+</style>
+</head>
+<body>
+<header><h1>dpsphoto — DPS 제품 사진 주소 받기</h1><span class="ver" id="ver"></span></header>
+<main>
+  <div class="card"><h3>회사 계정 (SSO 자동 로그인)</h3><div class="hint" id="acctBox">…</div>
+    <div class="row" id="acctForm">
+      <input id="acctUser" style="width:140px" placeholder="아이디" autocomplete="off">
+      <input id="acctPw" type="password" style="width:140px" placeholder="비밀번호" autocomplete="new-password">
+      <input id="acctPw2" type="password" style="width:140px" placeholder="비밀번호 다시" autocomplete="new-password">
+      <button class="btn p" id="btnAcctSave" title="비밀번호는 Windows DPAPI 로 암호화해 account.json 에 저장합니다 — 이 PC 의 이 Windows 계정에서만 풀립니다">저장</button>
+      <button class="btn" id="btnAcctCancel" hidden>취소</button></div>
+    <div class="row" id="acctSaved" hidden>
+      <button class="btn p" id="btnAcctChange" title="회사 비밀번호를 바꿨으면 여기서 프로그램에 저장된 비밀번호도 바꿉니다 (아이디는 그대로)">비밀번호 변경</button>
+      <button class="btn" id="btnAcctClear">지우기</button></div>
+    <div class="msg" id="acctMsg"></div>
+    <div class="notice" id="pwNotice" hidden></div>
+    <div class="hint">그룹웨어·SSO 홈페이지(dsin.daesang.com) 로그인에 쓰는 아이디·비밀번호입니다. 비밀번호는 이 화면에서 로컬 엔진(127.0.0.1)으로만 가고, 로그·화면 어디에도 남지 않습니다.</div>
+  </div>
+
+  <div class="card"><h3>사진 주소 받기</h3>
+    <div class="hint">저장된 계정으로 SSO 로그인 → 포털에서 DPS 로 들어가 원가분석과 같은 조회로 사진 목록을 받아 <code>SKU, 사진주소, 제품명</code> CSV 로 저장합니다.
+      자동으로 받으려면 작업 스케줄러에 <code>dps_photos.bat /q</code> 를 등록하세요 — 같은 경로에 저장합니다.</div>
+    <div class="row">
+      <label class="sm">저장 경로</label><input id="outPath" style="width:380px" placeholder="비우면 프로그램 폴더 — 폴더(C:\dps) 또는 파일(C:\dps\사진.csv)">
+      <button class="btn" id="btnOutSave">경로 저장</button><span class="hint" id="outResolved"></span></div>
+    <div class="msg" id="outMsg"></div>
+    <div class="row"><button class="btn p" id="btnFetch">지금 받기</button><span class="hint" id="lastBox"></span></div>
+    <div class="msg" id="fetchMsg"></div>
+    <div id="keysBox" class="hint" hidden></div>
+    <pre class="log" id="log"></pre>
+  </div>
+
+  <div class="card" id="failCard" hidden><h3 class="bad">받지 못했을 때</h3>
+    <div class="hint">아래 <b>진단</b>(단계·주소·상태 코드·화면 요약 — 비밀번호·쿠키 값 없음)을 그대로 복사해 보내 주시면 맞춰 고칩니다. 그동안은 아래 두 방법으로 받을 수 있습니다.</div>
+    <div class="row"><button class="btn" id="btnDiagCopy">진단 복사</button></div>
+    <pre class="diag" id="diag"></pre>
+    <div class="row" style="margin-top:12px">
+      <label class="sm">① 브라우저 쿠키</label>
+      <input id="cookie" type="password" style="width:420px" placeholder="DPS 화면 F12 → Network → 아무 요청 → Request Headers 의 Cookie 값" autocomplete="off">
+      <button class="btn p" id="btnCookie">쿠키로 받기</button></div>
+    <div class="hint">쿠키는 이번 한 번만 쓰고 저장하지 않습니다.</div>
+    <div class="row" style="margin-top:10px">
+      <label class="sm">② 브라우저 콘솔</label>
+      <button class="btn" id="btnSnippet">콘솔 명령 복사</button>
+      <span class="hint">DPS 화면(로그인 상태) → F12 → Console → 붙여넣기 → Enter → 내려받기 폴더에 dps_photos.csv</span></div>
+    <div class="msg" id="failMsg"></div>
+  </div>
+
+  <div class="card"><h3>받은 목록</h3>
+    <div class="row">
+      <input id="q" style="width:260px" placeholder="SKU · 제품명 · 주소 검색">
+      <a class="btn" id="btnCsv" href="/csv">CSV 내려받기</a>
+      <span class="hint" id="rowsInfo"></span></div>
+    <div class="tablewrap"><table><thead><tr><th>사진</th><th>SKU</th><th>제품명</th><th>사진주소</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="hint">사진은 회사망에서만 보입니다 (DPS 서버 주소). 화면에는 최대 300줄까지 — 전체는 CSV 로.</div>
+  </div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(method,path,body){ const r=await fetch(path,{method,headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined}); try{return await r.json();}catch(e){return {ok:false,error:"응답을 읽지 못했습니다 (HTTP "+r.status+")"};} }
+function msg(sel,text,bad){ const el=$(sel); el.textContent=text||""; el.className="msg "+(bad?"bad":"ok"); }
+async function copyText(t){ try{ await navigator.clipboard.writeText(t); return true; }catch(e){ const ta=document.createElement("textarea"); ta.value=t; document.body.appendChild(ta); ta.select(); let ok=false; try{ok=document.execCommand("copy");}catch(e2){} ta.remove(); return ok; } }
+let STATE={}, ACCT_EDIT=false;
+
+function acctMode(mode,a){ const saved=mode==="saved"; $("#acctSaved").hidden=!saved; $("#acctForm").hidden=saved;
+  const changing=!saved&&a&&a.has_password; $("#acctUser").hidden=changing; $("#btnAcctCancel").hidden=!changing;
+  $("#acctPw").placeholder=changing?"새 비밀번호":"비밀번호"; $("#acctPw2").placeholder=changing?"새 비밀번호 다시":"비밀번호 다시"; $("#btnAcctSave").textContent=changing?"비밀번호 저장":"저장"; }
+
+async function refresh(){ const st=await api("GET","/api/state"); if(!st.ok){ msg("#acctMsg","상태를 읽지 못했습니다: "+st.error,true); return; } STATE=st;
+  $("#ver").textContent="v"+st.version+" · "+st.root;
+  const a=st.account||{};
+  $("#acctBox").innerHTML=a.has_password?"아이디 <b>"+esc(a.user_id)+"</b> · 비밀번호 저장됨 ("+esc(a.stored_as||"dpapi")+(a.saved_at?" · "+esc(a.saved_at.replace("T"," ").slice(0,16)):"")+")"
+    :'<span class="bad">저장된 계정이 없습니다.</span> 아이디·비밀번호를 넣고 저장하세요.'+(a.dpapi?"":' <span class="bad">(이 환경에는 DPAPI 가 없어 저장할 수 없습니다 — Windows 에서 하세요)</span>');
+  if(a.warnings&&a.warnings.length) $("#acctBox").innerHTML+='<div class="bad">'+esc(a.warnings.join(" / "))+'</div>';
+  if(a.user_id&&!$("#acctUser").value) $("#acctUser").value=a.user_id;
+  acctMode(a.has_password&&!ACCT_EDIT?"saved":"form",a);
+  $("#pwNotice").hidden=!st.password_notice;
+  if(st.password_notice) $("#pwNotice").innerHTML="⚠ <b>비밀번호 변경 안내창이 떴습니다</b>: "+esc(st.password_notice)+"<br>회사 비밀번호를 바꾼 뒤 위의 [비밀번호 변경] 으로 프로그램에 저장된 비밀번호도 바꾸세요.";
+  const sg=st.settings||{};
+  if(document.activeElement!==$("#outPath")) $("#outPath").value=sg.output_path||"";
+  $("#outResolved").textContent="→ "+(sg.resolved_output||"");
+  const l=st.last||{};
+  $("#lastBox").innerHTML=l.exists?"마지막 파일: "+esc(l.saved_at)+" · 사진 있는 SKU "+esc(l.rows)+"개"+(l.warning?' <span class="bad">'+esc(l.warning)+'</span>':""):"아직 만든 CSV 가 없습니다";
+  $("#btnCsv").hidden=!l.exists;
+  $("#btnFetch").disabled=!!st.busy; }
+
+async function loadRows(){ const r=await api("GET","/api/rows?limit=300&q="+encodeURIComponent($("#q").value.trim()));
+  if(!r.ok){ $("#rowsInfo").textContent=r.error; return; }
+  $("#rowsInfo").textContent=r.total?("전체 "+r.total+"개"+($("#q").value.trim()?" 중 "+r.matched+"개":"")+(r.matched>r.rows.length?" (앞 "+r.rows.length+"줄만 표시)":"")):"";
+  $("#rows").innerHTML=r.rows.length?r.rows.map(x=>'<tr><td class="img"><img loading="lazy" src="'+esc(x[1])+'" alt="" onerror="this.style.visibility=\'hidden\'"></td><td>'+esc(x[0])+'</td><td>'+esc(x[2]||"")
+    +'</td><td class="url"><a href="'+esc(x[1])+'" target="_blank" rel="noopener">'+esc(x[1])+'</a></td></tr>').join(""):'<tr><td colspan="4" class="hint">'+(r.total?"검색 결과가 없습니다":"아직 받은 목록이 없습니다 — [지금 받기]")+'</td></tr>'; }
+let QT=null; $("#q").addEventListener("input",()=>{ clearTimeout(QT); QT=setTimeout(loadRows,250); });
+
+$("#btnAcctChange").onclick=()=>{ ACCT_EDIT=true; $("#acctPw").value=""; $("#acctPw2").value=""; acctMode("form",STATE.account||{}); $("#acctPw").focus(); };
+$("#btnAcctCancel").onclick=()=>{ ACCT_EDIT=false; $("#acctPw").value=""; $("#acctPw2").value=""; acctMode("saved",STATE.account||{}); };
+$("#btnAcctSave").onclick=async()=>{ const a=STATE.account||{}; const user_id=ACCT_EDIT&&a.has_password?"":$("#acctUser").value.trim(), password=$("#acctPw").value, again=$("#acctPw2").value;
+  if(!(user_id||(ACCT_EDIT&&a.has_password))||!password){ msg("#acctMsg","아이디와 비밀번호를 넣으세요",true); return; }
+  if(password!==again){ msg("#acctMsg","두 비밀번호가 다릅니다 — 다시 넣으세요",true); $("#acctPw2").value=""; $("#acctPw2").focus(); return; }
+  const r=await api("POST","/api/account",{user_id,password}); $("#acctPw").value=""; $("#acctPw2").value="";
+  msg("#acctMsg", r.ok?(ACCT_EDIT?"저장된 비밀번호를 바꿨습니다 — [지금 받기] 로 확인해 보세요":"회사 계정을 저장했습니다 — [지금 받기] 를 눌러 보세요"):"실패: "+r.error, !r.ok);
+  if(r.ok) ACCT_EDIT=false; refresh(); };
+$("#btnAcctClear").onclick=async()=>{ if(!confirm("저장된 회사 계정을 지울까요?")) return; const r=await api("POST","/api/account/clear",{}); ACCT_EDIT=false; $("#acctUser").value=""; msg("#acctMsg", r.removed?"지웠습니다":"저장된 계정이 없었습니다"); refresh(); };
+
+$("#btnOutSave").onclick=async()=>{ const r=await api("POST","/api/setting",{output_path:$("#outPath").value.trim()});
+  msg("#outMsg", r.ok?"저장 경로를 바꿨습니다: "+r.resolved_output+" (dps_photos.bat /q 도 여기에 저장합니다)":"실패: "+r.error, !r.ok); refresh(); loadRows(); };
+$("#outPath").addEventListener("change",()=>$("#btnOutSave").onclick());
+
+let POLL=null;
+function pollLog(on){ if(POLL){clearInterval(POLL);POLL=null;} const tick=async()=>{ const r=await api("GET","/api/log"); if(r.ok){ const el=$("#log"); el.textContent=r.lines.join("\n"); el.scrollTop=el.scrollHeight; } }; tick(); if(on) POLL=setInterval(tick,1000); }
+
+function showResult(r){
+  if(r.ok){ $("#failCard").hidden=true;
+    msg("#fetchMsg","CSV 를 만들었습니다: "+r.path+" — 전체 "+r.total+"개 중 사진 있는 SKU "+r.rows+"개 ("+r.requests+"개 요청)"+(r.password_notice?" — ⚠ 비밀번호 변경 안내가 떴습니다":""), !!r.password_notice);
+  } else {
+    msg("#fetchMsg","실패: "+r.error, true);
+    if(r.trace||r.summary){ $("#failCard").hidden=false;
+      const lines=[]; lines.push("실패: "+r.error); lines.push("");
+      for(const t of (r.trace||[])) lines.push((t[0]+"            ").slice(0,14)+(t[1]+"    ").slice(0,5)+t[2]+"  "+t[3]);
+      for(const n of (r.notes||[])) lines.push("· "+n);
+      if(r.summary&&r.summary.length){ lines.push(""); lines.push("── 화면 요약 ──"); for(const s of r.summary) lines.push(s); }
+      $("#diag").textContent=lines.join("\n"); }
+  }
+  const keys=r.keys||[];
+  $("#keysBox").hidden=!keys.length;
+  if(keys.length) $("#keysBox").innerHTML="DPS 목록의 칸 이름: <code>"+esc(keys.join(", "))+"</code>"+(r.ok&&!r.named?' <span class="bad">— 제품명 칸을 못 찾았습니다. 이 줄을 보내 주시면 맞추겠습니다</span>':"");
+}
+
+async function doFetch(body,btn){ btn.disabled=true; $("#btnFetch").disabled=true; msg("#fetchMsg","받는 중… (수십 초 걸릴 수 있습니다)"); pollLog(true);
+  const r=await api("POST","/api/fetch",body); pollLog(false); btn.disabled=false; $("#btnFetch").disabled=false;
+  showResult(r); refresh(); loadRows(); return r; }
+$("#btnFetch").onclick=()=>doFetch({},$("#btnFetch"));
+$("#btnCookie").onclick=async()=>{ const c=$("#cookie").value.trim(); if(!c){ msg("#failMsg","쿠키 값을 넣으세요",true); return; }
+  const r=await doFetch({cookie:c},$("#btnCookie")); $("#cookie").value=""; msg("#failMsg", r.ok?"쿠키로 받았습니다":"쿠키로도 실패했습니다: "+r.error, !r.ok); };
+$("#btnSnippet").onclick=async()=>{ const r=await api("GET","/api/snippet"); const ok=r.ok&&await copyText(r.snippet);
+  msg("#failMsg", ok?"콘솔 명령을 복사했습니다 — DPS 화면 F12 → Console 에 붙여넣고 Enter (붙여넣기가 막히면 allow pasting 을 한 번 입력)":"복사하지 못했습니다", !ok); };
+$("#btnDiagCopy").onclick=async()=>{ const ok=await copyText($("#diag").textContent); msg("#failMsg", ok?"진단을 복사했습니다 — 그대로 보내 주세요":"복사하지 못했습니다 — 칸을 드래그해 복사하세요", !ok); };
+
+refresh(); loadRows(); pollLog(false);
+</script>
+</body>
+</html>

@@ -105,13 +105,25 @@ class Step:
     phase: str = ""
 
 
+def safe_url_names(url: str) -> str:
+    """safe_url + 쿼리의 이름만 (값은 뺌) — 진단용. 예: http://x/a.do?client_id&redirect_uri"""
+    names = [kv.split("=", 1)[0] for kv in urlsplit(url).query.split("&") if kv]
+    if len(names) > 5:
+        names = names[:3] + ["…+%d" % (len(names) - 3)]
+    return safe_url(url) + ("?" + "&".join(names) if names else "")
+
+
 @dataclass
 class Trace:
     steps: list[Step] = field(default_factory=list)
     phase: str = ""
+    pages: list[tuple[str, str, Any]] = field(default_factory=list)     # (단계, 주소, 응답) — 실패 때 화면 요약용. 파일로 남기지 않는다
 
     def add(self, method: str, url: str, status: int) -> None:
-        self.steps.append(Step(method, safe_url(url), status, self.phase))
+        self.steps.append(Step(method, safe_url_names(url), status, self.phase))
+
+    def keep(self, r: Any) -> None:
+        self.pages.append((self.phase, getattr(r, "url", ""), r))
 
     def rows(self) -> list[list[Any]]:
         return [[s.phase, s.method, s.url, s.status] for s in self.steps]
@@ -147,6 +159,7 @@ def request_chain(session: Any, trace: Trace, method: str, url: str, data: Any =
             h["Referer"] = referer
         r = session.request(method, url, data=data, headers=h, timeout=(15, 60), allow_redirects=False)
         trace.add(method, url, r.status_code)
+        trace.keep(r)
         loc = r.headers.get("Location")
         if r.status_code in (301, 302, 303, 307, 308) and loc:
             nxt = urljoin(r.url, loc)

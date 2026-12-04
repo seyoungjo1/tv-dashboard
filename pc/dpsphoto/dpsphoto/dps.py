@@ -7,9 +7,11 @@
 
 DPS 로 들어가는 길 (SSO 로그인 뒤 — sso.login)
     1. GET  조회 주소 (원가분석 openDpsQuery 와 같은 GET)                 → 목록이면 끝
-    2. GET  http://dps.daesang.com/main.do → 글자로 적힌 전달 폼(숨은 칸만)·location·meta refresh 를 몇 번 따라가
-            DPS 쪽 SSO 연결이 세션을 세우게 한 뒤 1 을 다시
-    3. POST 조회 주소 (DPS 화면이 쓰는 것과 같은 POST — 비밀번호 없음)       → 목록이면 끝
+    2. 포털 http://dsp.daesang.com/portal.nsf/FirstPage/Portal_10 (사람이 DPS 를 클릭해 들어가는 곳) 과 그 프레임·스크립트에서
+       DPS 로 가는 링크를 찾아 클릭한 것처럼 따라간 뒤 1 을 다시 — 브라우저는 이 클릭으로 DPS 에 SSO 표를 넘긴다
+    3. GET  http://dps.daesang.com/main.do → 전달 폼(숨은 칸만)·location·meta refresh 를 따라간 뒤 1 을 다시
+       (2·3 에서 dsin 로그인 화면으로 보내지면 그 주소(HTTPS)로 SSO 로그인을 한 번 더)
+    4. POST 조회 주소 (DPS 화면이 쓰는 것과 같은 POST — 비밀번호 없음)       → 목록이면 끝
     끝내 안 되면 응답 본문을 out/last_response.html 에 남기고 실패.
     DPS 자체 로그인 화면(비밀번호 칸)이 나와도 거기에 비밀번호를 넣지 않는다 — DPS 는 http 라서.
 """
@@ -24,8 +26,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
-from .sso import (COMPANY_DOMAIN, _LOCATION, SsoError, Trace, _soup, follow_sso_handoff, form_fields, login,
-                  make_session, request_chain)
+from .sso import (COMPANY_DOMAIN, _LOCATION, SsoError, Trace, _soup, follow_sso_handoff, form_fields, frame_allowed,
+                  login, make_session, page_resources, request_chain, safe_url_names)
 
 DOM = "http://dps.daesang.com"
 QUERY_URL = DOM + "/product/prdtInfoTabView.do"
@@ -182,23 +184,103 @@ def next_hop(session: Any, trace: Trace, r: Any) -> Any:
     return None
 
 
-def wake(session: Any, trace: Trace, notes: list[str]) -> None:
-    """DPS 첫 화면을 열고 전달 폼·이동을 몇 걸음 따라간다 — DPS 의 SSO 연결이 세션 쿠키를 세우도록."""
-    r = request_chain(session, trace, "GET", MAIN_URL)
+PORTAL_URL = "http://dsp.daesang.com/portal.nsf/FirstPage/Portal_10?opendocument"
+DPS_ABS = re.compile(r"""(?i)(?:https?:)?//dps\.daesang\.com[^"'\s<>\\)]*""")
+DPS_REL = re.compile(r"""["']([^"'\s<>]*dps[^"'\s<>]*)["']""", re.I)
+NOT_PAGE = re.compile(r"(?i)(\.(gif|png|jpe?g|css|js|ico|svg)(\?|$)|/upload/)")
+
+
+def _text(r: Any) -> str:
+    return r.content.decode("utf-8", "replace")
+
+
+def follow(session: Any, trace: Trace, url: str, relogin: Callable[[str], Any] | None, referer: str = "") -> Any:
+    """링크 하나를 클릭한 것처럼 — GET 뒤 전달 폼·이동을 몇 걸음 따라간다.
+    dsin 로 돌려보내지면: 로그인 화면이면 그 주소(HTTPS)로 SSO 로그인을 한 번 더, 아니면 HTTPS 로 한 번 더 연다."""
+    r = request_chain(session, trace, "GET", url, referer=referer)
     seen = {r.url}
-    for _ in range(6):
+    relogged = upgraded = False
+    for _ in range(8):
+        p = urlsplit(r.url)
+        if p.hostname == "dsin.daesang.com":
+            https_url = "https://" + r.url.split("://", 1)[1]
+            if _soup(r.content).select_one("#signin-form") is not None and relogin and not relogged:
+                relogged = True
+                r = relogin(https_url)
+                seen.add(r.url)
+                continue
+            if p.scheme == "http" and not upgraded:
+                upgraded = True
+                r = request_chain(session, trace, "GET", https_url, referer=r.url)
+                seen.add(r.url)
+                continue
         r2, handed = follow_sso_handoff(session, trace, r)
         if not handed:
             r2 = next_hop(session, trace, r)
-        if r2 is None or r2.url in seen and not handed:
+        if r2 is None or (r2.url in seen and not handed):
             break
         seen.add(r2.url)
         r = r2
-    if looks_like_login(r):
-        notes.append("DPS 첫 화면이 로그인 화면으로 끝남")
+    return r
 
 
-def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: list[str]) -> tuple[Listing, bytes]:
+def portal_pages(session: Any, trace: Trace) -> list[Any]:
+    """포털(Portal_10)과 그 안의 프레임·스크립트 파일을 연다 — DPS 메뉴 링크를 찾기 위해 (실행은 안 하고 글자만 읽는다)."""
+    first = request_chain(session, trace, "GET", PORTAL_URL)
+    pages, seen = [first], {PORTAL_URL, first.url}
+    pending = list(page_resources(first))
+    while pending and len(pages) < 16:
+        u, _kind = pending.pop(0)
+        if u in seen or not frame_allowed(u):
+            continue
+        seen.add(u)
+        try:
+            r = request_chain(session, trace, "GET", u, referer=first.url)
+        except Exception:
+            continue
+        pages.append(r)
+        if _kind in ("frame", "iframe"):
+            pending.extend(page_resources(r))
+    return pages
+
+
+def dps_links(pages: list[Any]) -> list[str]:
+    """페이지 글자에서 DPS 로 가는 주소 후보 — 절대 주소(dps.daesang.com) 먼저, 그다음 'dps' 가 든 상대 주소."""
+    found: list[str] = []
+    for r in pages:
+        t = _text(r)
+        for m in DPS_ABS.finditer(t):
+            u = m.group(0).rstrip(".,;")
+            found.append(("http:" + u) if u.startswith("//") else u)
+    for r in pages:
+        for m in DPS_REL.finditer(_text(r)):
+            v = m.group(1)
+            if "dps.daesang.com" in v.lower() or not ("/" in v or ".do" in v or ".jsp" in v or ".nsf" in v):
+                continue
+            found.append(urljoin(r.url, v))
+    out = []
+    for u in found:
+        if _company(u) and not NOT_PAGE.search(u) and not AVOID.search(urlsplit(u).path) and u not in out:
+            out.append(u)
+    return out
+
+
+def dps_mentions(pages: list[Any], limit: int = 8) -> list[str]:
+    """진단용 — 포털 글자에서 'dps' 가 나오는 곳 앞뒤 (메뉴가 스크립트로 만들어지는 경우 어떤 모양인지 보려고)."""
+    out: list[str] = []
+    for r in pages:
+        t = re.sub(r"\s+", " ", _text(r))
+        for m in re.finditer(r"(?i)dps", t):
+            snip = t[max(0, m.start() - 70): m.end() + 90]
+            if snip not in out:
+                out.append(snip)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: list[str],
+               relogin: Callable[[str], Any] | None = None) -> tuple[Listing, bytes]:
     get_url = QUERY_URL + "?" + PARAMS
 
     def get(phase: str) -> tuple[Any, Listing | None]:
@@ -206,19 +288,38 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
         r = request_chain(session, trace, "GET", get_url, referer=MAIN_URL, headers=JSON_HEADERS)
         return r, parse_response(r)
 
-    echo("DPS 1/3 사진 목록 조회")
+    echo("DPS 1/4 사진 목록 조회")
     r, got = get("dps-query")
     if got is None:
         notes.append("첫 조회는 목록이 아니었음 (HTTP %s)" % r.status_code)
-        echo("DPS 2/3 목록이 아니라서 DPS 첫 화면을 열어 SSO 연결을 세우고 다시")
+        echo("DPS 2/4 포털(Portal_10)에서 DPS 메뉴 링크를 찾아 클릭한 것처럼 들어가 봅니다")
+        trace.phase = "portal"
+        try:
+            pages = portal_pages(session, trace)
+            links = dps_links(pages)
+            notes.append("포털에서 연 페이지 %d개 · DPS 링크 후보 %d개" % (len(pages), len(links)))
+            if not links:
+                for snip in dps_mentions(pages):
+                    notes.append("포털 속 'dps' 흔적: " + snip)
+            for i, link in enumerate(links[:4], 1):
+                notes.append("DPS 링크 %d: %s" % (i, safe_url_names(link)))
+                trace.phase = "portal-link%d" % i
+                follow(session, trace, link, relogin, referer=PORTAL_URL)
+                r, got = get("dps-query-p%d" % i)
+                if got is not None:
+                    break
+        except SsoError as e:
+            notes.append("포털 열기 실패: %s" % e)
+    if got is None:
+        echo("DPS 3/4 DPS 첫 화면을 열어 SSO 연결을 세우고 다시")
         trace.phase = "dps-wake"
         try:
-            wake(session, trace, notes)
+            follow(session, trace, MAIN_URL, relogin)
         except SsoError as e:
             notes.append("DPS 첫 화면 열기 실패: %s" % e)
         r, got = get("dps-query2")
     if got is None:
-        echo("DPS 3/3 화면과 같은 POST 로 다시")
+        echo("DPS 4/4 화면과 같은 POST 로 다시")
         trace.phase = "dps-post"
         r = request_chain(session, trace, "POST", QUERY_URL, parse_qsl(PARAMS, keep_blank_values=True), QUERY_URL,
                           headers=JSON_HEADERS, plain_post_ok=True)
@@ -232,6 +333,36 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
     if got.total > len(got.rows) and got.total > 10000:
         notes.append("전체 %d개 중 한 번에 1만 개까지만 받았습니다" % got.total)
     return got, r.content
+
+
+def page_summary(r: Any) -> list[str]:
+    """진단용 화면 요약 — 제목 · 폼(주소·칸 이름, 값 없음) · 이동 주소(쿼리 이름만) · 알림 문장 · 본문 앞부분."""
+    out: list[str] = []
+    try:
+        soup = _soup(r.content)
+    except Exception:
+        return ["(읽지 못함)"]
+    ctype = (getattr(r, "headers", {}) or {}).get("Content-Type", "")
+    t = soup.title.get_text(" ", strip=True) if soup.title else ""
+    out.append("형식 %s · %d바이트%s" % (ctype or "?", len(r.content), " · 제목 " + t[:60] if t else ""))
+    for form in soup.select("form")[:4]:
+        action = urljoin(r.url, form.get("action") or r.url)
+        names = ["%s(%s)" % (e.get("name"), (e.get("type") or "text").lower()) for e in form.select("input[name]")][:12]
+        out.append("폼 %s %s 칸: %s" % ((form.get("method") or "get").upper(), safe_url_names(action), ", ".join(names) or "없음"))
+    src = "\n".join(sc.get_text() for sc in soup.select("script"))
+    locs = [m.group(2) for m in _LOCATION.finditer(src)][:4]
+    for loc in locs:
+        out.append("이동: %s" % (safe_url_names(urljoin(r.url, loc.replace("\\/", "/"))) if "+" not in loc else loc[:80]))
+    for m in list(re.finditer(r"\b(?:alert|confirm)\s*\(\s*([\"'])(.*?)\1", src))[:3]:
+        out.append("알림: %s" % m.group(2)[:100])
+    for el in soup.select("frame[src], iframe[src], meta[http-equiv]")[:4]:
+        out.append("%s: %s" % (el.name, safe_url_names(urljoin(r.url, el.get("src") or el.get("content", "")))))
+    for sc in soup.select("script, style"):
+        sc.decompose()
+    body = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    if body:
+        out.append("본문: %s" % body[:160])
+    return out
 
 
 # ── 전체 흐름 ──
@@ -259,7 +390,11 @@ def run(user_id: str, password: str, echo: Callable[[str], None] = lambda s: Non
             res.login_ok = True
             if on_login:
                 on_login()
-        res.listing, res.raw = fetch_list(s, res.trace, echo, res.notes)
+        def relogin(url: str) -> Any:
+            echo("DPS 가 SSO 로그인 화면으로 보내서 그 주소로 한 번 더 로그인합니다")
+            return login(s, res.trace, user_id, password, echo, login_url=url, notes=res.notes)[0]
+
+        res.listing, res.raw = fetch_list(s, res.trace, echo, res.notes, None if cookie else relogin)
         return res
     except SsoError as e:
         e.result = res          # type: ignore[attr-defined]

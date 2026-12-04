@@ -8,3 +8,4 @@ out/
 account.json
 dps_photos*.csv
 *_photos.csv
+settings.json

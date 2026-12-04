@@ -2,9 +2,10 @@
 REM ===========================================================
 REM  dps_photos.bat: log in to the company SSO (same way as dswcal)
 REM  and save DPS product photo URLs as dps_photos.csv here.
-REM  First run asks the SSO id + password once and keeps them
+REM  Save the SSO id + password once on the screen; they are kept
 REM  encrypted with Windows DPAPI (account.json, this PC only).
-REM    dps_photos.bat            fetch (asks if no saved account)
+REM    dps_photos.bat            open the screen (browser, 127.0.0.1)
+REM    dps_photos.bat fetch      fetch in this console window
 REM    dps_photos.bat /q         no prompts, no pause (Task Scheduler)
 REM    dps_photos.bat account    save the id + password again
 REM  Drop a saved DPS response / product_images.json on it -> CSV.
