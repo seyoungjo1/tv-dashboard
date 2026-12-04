@@ -265,7 +265,8 @@ class UiTests(unittest.TestCase):
     def test_fetch_rows_setting_and_failure(self):
         pem, key = _rsa_pem()
         acct = account.Account(user_id="me", password=PW)
-        with tempfile.TemporaryDirectory() as d, mock.patch("dpsphoto.account.load", return_value=acct):
+        with tempfile.TemporaryDirectory() as d, mock.patch("dpsphoto.account.load", return_value=acct), \
+                mock.patch.object(cli, "ROOT", Path(d)):
             api = ui.Api(Path(d))
             self.assertTrue(api.setting({"output_path": "sub"})["ok"])
             with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "portal")):
