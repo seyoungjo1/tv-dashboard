@@ -6,6 +6,7 @@
   /q                 묻지 않고 받기만 (작업 스케줄러용). 종료 코드 0 저장 · 1 로그인/받기 실패 · 2 저장된 계정 없음
   --out 경로          저장할 곳 — 폴더면 그 안에 dps_photos.csv, 파일 이름까지면 그 파일 (기본: 화면에서 정한 경로, 없으면 프로그램 폴더)
   account [clear]    회사 계정 다시 저장 / 지우기
+  update [--check]   token.txt(GitHub 토큰 한 줄)로 최신 배포본 받기 — dps_photos.bat 이 시작할 때 먼저 부른다 (dswcal 과 같은 방식)
   <파일>             저장해 둔 DPS 응답이나 원가분석 product_images.json → <이름>_photos.csv (bat 에 끌어다 놓기)
   ※ 한 일을 out/dpsphoto.log 에 적는다 (단계·주소·상태 코드만 — 비밀번호·쿠키는 안 적는다)
 """
@@ -282,6 +283,10 @@ def main(argv: list[str] | None = None) -> int:
             p, n = dps.convert_file(Path(f))
             print("[%s] %s" % (f, "사진 있는 SKU %d개 → %s" % (n, p) if n else "SKU·사진주소를 찾지 못했습니다"))
         return 0
+    if args and args[0] == "update":
+        from .update import run as update_run
+
+        return update_run(check_only="--check" in args, root=ROOT)
     _setup_logging()
     _ensure_deps()
     if args and args[0] == "account":

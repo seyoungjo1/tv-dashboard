@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from dpsphoto import account, cli, dps, sso, ui
+from dpsphoto import account, cli, dps, sso, ui, update
 
 PW = "Secret!1"
 DPS_JSON = json.dumps({"totalcount": 4, "list": [
@@ -79,8 +79,11 @@ class FakeSession:
             return _Resp(url, 200, "<html><title>대상 SSO</title>포털 홈</html>")
         if host == "dsin.daesang.com" and path == "/sso/auth":
             self.client = q.get("client_id", [""])[0]
-            if self.mode == "gw" and self.sso_ok and self.client == "dps_client":   # 이미 로그인된 dsin → 코드 들고 DPS 로
-                return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/sso/callback.do?code=C2"})
+            if self.mode == "gw" and self.sso_ok:     # 실제로 본 모양: 이미 로그인된 dsin 의 'SSO 처리중' 화면 — 칸 없는 폼 + 실패 시 location
+                assert self.client == "PMS_01" and q.get("response_type") == ["code"], url
+                return _Resp(url, 200, '<title>통합로그인 (SSO)</title><form name="f" method="post" '
+                             'action="http://dps.daesang.com/ssoIndex.do?code=C2"></form>'
+                             '<script>if (ok) { document.f.submit(); } else { location.href = "https://dsin.daesang.com/"; }</script>')
             return _Resp(url, 200, '<form id="signin-form" method="post" action="/sso/login">'
                          '<input name="encsymka"><input name="c_r_t" value="CSRF1"><input name="user_id">'
                          '<input name="user_id_enc"><input name="pw_enc"></form><input id="public-key" value="%s">' % self.pem)
@@ -99,12 +102,22 @@ class FakeSession:
         if host == "dsp.daesang.com" and path == "/portal.nsf/FirstPage/Portal_10" and self.mode == "gw":   # 실제로 본 모양
             return _Resp(url, 200, '<script src="/gw_resource/js/link/jquery.js"></script>'
                          '<script src="/gw_resource/js/link/common_sso.js"></script>'
-                         '<a href="javascript:goSso(\'http://dps.daesang.com/gwCount.do?empNo=123456&client_id=dps_client\')">DPS</a>')
+                         + "var urls = \"#PLMplmcounthttp://dsin.daesang.com/sso/auth?response_type=code&client_id=PLM_02"
+                         "#우리제품정보dps_counthttp://dps.daesang.com/gwCount.do?empNo=123456&client_id=PMS_01"
+                         "#DSDP https://dsin.daesang.com/sso/auth?response_type=code&client_id=EPS_04\";"
+                         + ''.join('<a href="http://dspsec.daesang.com/emate_app/dbconnector.nsf/c%d?OpenAgent">x</a>' % i for i in range(20))
+                         + '<form name="h"><input type="hidden" name="eMatePTK" value="SECRETPTKVALUE123"></form>'
+                         '<a href="#" onclick="hotlinkclick(\'9\',\'http://dsin.daesang.com/sso/auth?response_type=code&amp;client_id=PMS_01\')">'
+                         '우리제품정보</a>')
         if host == "dsp.daesang.com" and path.endswith("/jquery.js"):
             raise AssertionError("라이브러리 파일은 열지 않는다")
         if host == "dsp.daesang.com" and path.endswith("/common_sso.js"):
             return _Resp(url, 200, 'function goSso(u){ $.get(u); window.open("https://dsin.daesang.com/sso/auth?client_id=" + cid); }',
                          {"Content-Type": "application/x-javascript"})
+        if host == "dps.daesang.com" and path == "/ssoIndex.do" and method == "POST":
+            assert q.get("code") == ["C2"] and not data
+            self.dps_ok = True
+            return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/main.do"})
         if host == "dps.daesang.com" and path == "/gwCount.do":
             return _Resp(url, 200, "0")
         if host == "dsp.daesang.com" and path == "/portal.nsf/menu":
@@ -199,11 +212,14 @@ class FlowTests(unittest.TestCase):
         res, s, _ = self._run("gw")
         self._check_rows(res)
         urls = [c[1] for c in s.calls]
-        self.assertIn("https://dsin.daesang.com/sso/auth?client_id=dps_client", urls)
+        self.assertIn("https://dsin.daesang.com/sso/auth?response_type=code&client_id=PMS_01", urls)
+        self.assertIn("http://dps.daesang.com/ssoIndex.do?code=C2", urls)
         self.assertEqual(sum(1 for c in s.calls if c[0] == "POST" and "dsin" in c[1]), 1)     # 로그인은 처음 한 번뿐
-        self.assertFalse(any("gwCount" in u for u in urls))
+        self.assertFalse(any("gwCount" in u or "PLM_02" in u or "EPS_04" in u for u in urls))
         notes = "\n".join(res.notes)
-        self.assertIn("DPS client_id: dps_client", notes)
+        self.assertIn("DPS client_id: PMS_01", notes)
+        self.assertIn("우리제품정보", notes)                      # OpenAgent 20개가 있어도 DPS 단서가 나온다
+        self.assertNotIn("SECRETPTKVALUE123", notes)
         self.assertIn("common_sso.js 원문: function goSso", notes)
         self.assertIn("empNo=…", notes)
         self.assertNotIn("123456", notes)
@@ -315,3 +331,27 @@ class UiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateTests(unittest.TestCase):
+    def test_paths(self):
+        self.assertEqual(update.VERSION_PATH, "pc/dpsphoto/dpsphoto/VERSION")
+        self.assertEqual(update.REPO, "seyoungjo1/tv-dashboard")
+        self.assertEqual(update.to_local("pc/dpsphoto/dpsphoto/dps.py"), "dpsphoto/dps.py")
+        self.assertEqual(update.to_local("pc/dpsphoto/dps_photos.bat"), "dps_photos.bat")
+        for p in ("pc/dpsphoto/tests/test_dpsphoto.py", "pc/dpsphoto/.gitignore", "pc/tvrelay/cli.py",
+                  "pc/dpsphoto/dpsphoto/__pycache__/x.pyc", "dswcal/dswcal/cli.py"):
+            self.assertEqual(update.to_local(p), "", p)
+
+    def test_no_token_is_quiet(self):
+        with tempfile.TemporaryDirectory() as d:
+            lines = []
+            self.assertEqual(update.run(root=Path(d), echo=lines.append), 0)
+            self.assertIn("token.txt", lines[0])
+
+    def test_cli_update_skips_deps(self):
+        with mock.patch.object(cli, "_ensure_deps", side_effect=AssertionError("업데이트 전에 라이브러리 설치를 하면 안 된다")), \
+                mock.patch("dpsphoto.update.run", return_value=0) as run:
+            self.assertEqual(cli.main(["update", "--check"]), 0)
+            run.assert_called_once_with(check_only=True, root=cli.ROOT)
+

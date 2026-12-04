@@ -173,13 +173,15 @@ dsin 로그인 페이지 → 공개키로 비밀번호 암호화 → SSO 전달 
   - **회사 계정**: 아이디·비밀번호 저장(Windows DPAPI 로 암호화해 `account.json`, 이 PC 의 이 Windows 계정에서만 풀림) · 비밀번호 변경 · 지우기.
   - **사진 주소 받기**: 저장 경로(`settings.json`) · [지금 받기] · 진행 로그.
   - **받은 목록**: 사진 썸네일 · SKU · 제품명 · 주소 표, 검색, [CSV 내려받기].
-  - **받지 못했을 때**: 진단(단계·주소·쿼리 이름·화면 요약 — 값·비밀번호 없음) [진단 복사] · 브라우저 쿠키로 받기 · 콘솔 명령 복사.
+  - **받지 못했을 때**: 진단(단계·주소·쿼리 이름·화면 요약·포털 단서 문장 — 비밀번호 없음, 사번·토큰 값은 가림) [진단 복사] · 브라우저 쿠키로 받기 · 콘솔 명령 복사.
   - `dps_photos.bat /q` — 묻지 않고 받기만, pause 없음 → **작업 스케줄러**에 등록 (화면에서 정한 경로에 저장). 종료 코드 0 저장 · 1 실패 · 2 저장된 계정 없음.
   - `dps_photos.bat fetch` — 글자 화면으로 받기. `dps_photos.bat account` — 비밀번호 다시 저장.
   - 저장 파일이나 원가분석 `product_images.json` 을 bat 에 끌어다 놓으면 `<이름>_photos.csv`.
-- DPS 로 가는 길: ① 조회(GET) → ② 포털 `Portal_10`(사람이 DPS 를 클릭해 들어가는 곳)에서 DPS 메뉴의 `client_id`(gwCount.do?empNo=…&client_id=…)를 찾아
-  `https://dsin.daesang.com/sso/auth?client_id=…` 를 **클릭한 것처럼** 따라감(포털이 `sso_client` 로 들어가는 것과 같은 길이라는 추정 — 1.2.0 에서 실서버 확인 중),
-  그다음 DPS 링크들. common_sso.js 원문과 단서 문장(사번은 가림)을 진단에 남김
+  - **자동 업데이트**: 폴더에 `token.txt`(GitHub 토큰 한 줄, 이 저장소 읽기 권한)를 두면 bat 이 시작할 때 배포 브랜치의 새 버전을 받습니다 —
+    dswcal 과 같은 방식(SHA 고정 · backup/ · 실행 중 bat 은 `_v` 로 받아 self-heal · 사용자 파일은 안 건드림). `dps_photos.bat update --check` 로 확인만.
+- DPS 로 가는 길: ① 조회(GET) → ② 포털 `Portal_10` 의 '우리제품정보' 메뉴와 같이 `https://dsin.daesang.com/sso/auth?response_type=code&client_id=PMS_01`
+  (client_id 는 포털의 gwCount.do?…&client_id=… 에서 읽음) → dsin 'SSO 처리중' 화면의 칸 없는 폼 → `http://dps.daesang.com/ssoIndex.do?code=…` 로 보냄
+  (1.2.0 진단으로 확인한 길. 같은 화면의 location=dsin 첫 화면은 실패 시 가는 곳이라 폼을 먼저). 진단에는 단서 문장(사번·토큰 값은 가림)도 남김
   → ③ DPS 첫 화면(main.do)의 전달 폼·이동을 따라감 (②③ 에서 dsin 로그인 화면으로 보내지면 그 주소(HTTPS)로 SSO 로그인을 한 번 더) → ④ 화면과 같은 POST.
   각 단계 뒤에 조회를 다시 합니다. 브라우저에서는 포털의 DPS 클릭이 SSO 표를 넘겨 DPS 세션을 만들기 때문에, DPS 주소로 바로 가면 dsin 으로 돌려보내집니다.
   **DPS 자체 로그인 화면이 나와도 거기에는 비밀번호를 보내지 않습니다**(http 라서). 끝내 안 되면 `out/last_response.html` 에 응답을 남깁니다.

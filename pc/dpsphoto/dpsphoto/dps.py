@@ -7,10 +7,9 @@
 
 DPS 로 들어가는 길 (SSO 로그인 뒤 — sso.login)
     1. GET  조회 주소 (원가분석 openDpsQuery 와 같은 GET)                 → 목록이면 끝
-    2. 포털 http://dsp.daesang.com/portal.nsf/FirstPage/Portal_10 (사람이 DPS 를 클릭해 들어가는 곳) 과 그 프레임·스크립트에서
-       DPS 메뉴의 client_id(gwCount.do?empNo=…&client_id=…)를 찾아 https://dsin.daesang.com/sso/auth?client_id=… 를
-       클릭한 것처럼 따라간 뒤 1 을 다시 — 포털이 client_id=sso_client 로 들어가는 것과 같은 길이라고 본다 (실서버 확인 전 추정).
-       그다음 DPS 로 가는 링크들. 어느 쪽이든 common_sso.js 원문과 단서 문장을 진단에 남긴다.
+    2. 포털 Portal_10 의 '우리제품정보' 메뉴와 같이: 포털에서 DPS client_id(gwCount.do?…&client_id=PMS_01)를 읽어
+       https://dsin.daesang.com/sso/auth?response_type=code&client_id=PMS_01 → dsin 'SSO 처리중' 화면의 칸 없는 폼
+       → POST http://dps.daesang.com/ssoIndex.do?code=… (DPS 세션) 뒤 1 을 다시. 1.2.0 진단으로 확인한 길.
        (s4bridge 의 SAP 는 다른 길: 그룹웨어 커넥터 에이전트 → 암호화 userid → sso.jsp → MYSAPSSO2)
     3. GET  http://dps.daesang.com/main.do → 전달 폼(숨은 칸만)·location·meta refresh 를 따라간 뒤 1 을 다시
        (2·3 에서 dsin 로그인 화면으로 보내지면 그 주소(HTTPS)로 SSO 로그인을 한 번 더)
@@ -21,6 +20,7 @@ DPS 로 들어가는 길 (SSO 로그인 뒤 — sso.login)
 from __future__ import annotations
 
 import csv
+import html
 import json
 import os
 import re
@@ -162,9 +162,12 @@ def next_hop(session: Any, trace: Trace, r: Any) -> Any:
         if form.get("id") == "signin-form" or form.select_one("input[type=password]") is not None:
             continue
         inputs = form.select("input[name]")
-        if not inputs or any((e.get("type") or "text").lower() != "hidden" for e in inputs):
+        action = urljoin(r.url, html.unescape(form.get("action") or r.url))
+        # dsin 의 "통합로그인 (SSO) 처리중" 화면: 칸 없는 폼의 action 에 인증 코드(?code=…)가 붙어 있고 JS 가 그 폼을 보낸다
+        # (같은 화면의 location=https://dsin.daesang.com/ 은 실패했을 때 가는 곳이라 폼이 먼저)
+        code_form = not inputs and any(k == "code" and v for k, v in parse_qsl(urlsplit(action).query))
+        if not code_form and (not inputs or any((e.get("type") or "text").lower() != "hidden" for e in inputs)):
             continue
-        action = urljoin(r.url, form.get("action") or r.url)
         if not _company(action) or AVOID.search(urlsplit(action).path):
             continue
         fields = form_fields(form)
@@ -197,7 +200,8 @@ NOT_PAGE = re.compile(r"(?i)(\.(gif|png|jpe?g|css|js|ico|svg)(\?|$)|/upload/)")
 LIB_SCRIPT = re.compile(r"(?i)(jquery|_ko\.js|thickbox|dtree|stringcontrol|xmlviewloadingmsg|whoisonline)")
 CLIENT_ID = re.compile(r"""(?i)client_id\s*(?:=|:|,)\s*["']?([A-Za-z0-9_.\-]{2,64})""")
 SSO_AUTH_ABS = re.compile(r"""(?i)https?://dsin\.daesang\.com/sso/auth\?[^"'\s<>\\]*""")
-CLUE = re.compile(r"(?i)(gwCount|client_id|sso/auth|redirect_uri|dps\.daesang|dps%2e|openagent|dbconnector|sso\.jsp|eMatePTK|ssoLogin)")
+CLUE_MAIN = re.compile(r"(?i)(gwCount|client_id|dps|제품정보)")          # DPS 메뉴 자체 — 먼저, 따로 몫을 둔다
+CLUE = re.compile(r"(?i)(sso/auth|redirect_uri|openagent|dbconnector|sso\.jsp|eMatePTK|ssoLogin)")   # 일반 SSO 단서 — 뒤에
 NOT_CLIENT = {"sso_client", "client_id", "clientid", "undefined", "null"}
 
 
@@ -212,6 +216,10 @@ def _flat(r: Any) -> str:
 def mask(s: str) -> str:
     """진단 글에서 사번·긴 숫자는 가린다 (client_id 같은 앱 이름은 그대로)."""
     s = re.sub(r"(?i)(emp_?no\s*[=:]\s*[\"']?)[^&\"'\s<>,;)]+", r"\1…", s)
+    # 표·토큰 값 (eMatePTK · token · ticket · code · MYSAPSSO2 · JSESSIONID) — 이름만 남긴다
+    s = re.sub(r"(?i)\b((?:ematePTK|[a-z_]*token|ticket|code|mysapsso2|jsessionid|value)\s*(?:=|:)\s*[\"']?)[^&\"'\s<>,;)]{6,}",
+               r"\1…", s)
+    s = re.sub(r"[A-Za-z0-9+_\-]{32,}={0,2}", "…(긴 값)", s)           # 긴 base64·hex 덩어리 (주소의 / 는 끊어서 본다)
     return re.sub(r"\d{5,}", lambda m: "#" * len(m.group(0)), s)
 
 
@@ -289,49 +297,65 @@ def dps_links(pages: list[Any]) -> list[str]:
     return sorted(out, key=lambda u: "gwcount" in u.lower())
 
 
-def dps_sso_entries(pages: list[Any]) -> tuple[list[str], list[str]]:
-    """DPS 메뉴가 회사 SSO(dsin)로 들어가는 입구 후보 — (주소들, 찾은 client_id 들).
-    포털 DPS 메뉴는 gwCount.do?empNo=…&client_id=… 로 클릭 수를 세고, 브라우저는 같은 client_id 로 dsin SSO 를 연다고 본다
-    (포털 자신이 client_id=sso_client 로 dsin 에 로그인하는 것과 같은 방식). 아직 실제 서버에서 확인 전인 추정."""
-    urls: list[str] = []
+def dps_sso_entries(pages: list[Any]) -> tuple[list[str], list[str], list[str]]:
+    """DPS 메뉴가 회사 SSO(dsin)로 들어가는 입구 후보 — (주소들, 찾은 client_id 들, 포털 것이라 뺀 값들).
+    실제 포털: '우리제품정보' 건수는 gwCount.do?empNo=…&client_id=PMS_01, 메뉴는
+    hotlinkclick('9','http://dsin.daesang.com/sso/auth?response_type=code&client_id=PMS_01').
+    dsin 은 그 client_id 로 'SSO 처리중' 화면을 내고, 그 폼이 http://dps.daesang.com/ssoIndex.do?code=… 로 간다 (1.2.0 진단에서 확인)."""
     clients: list[str] = []
-    for r in pages:
-        t = _text(r)
-        for m in SSO_AUTH_ABS.finditer(t):
-            u = m.group(0).rstrip(".,;")
-            q = dict(parse_qsl(urlsplit(u).query, keep_blank_values=True))
-            cid = q.get("client_id", "")
-            if cid and cid.lower() not in NOT_CLIENT and "+" not in u:
-                urls.append("https://" + u.split("://", 1)[1])
-        for m in re.finditer(r"(?i)gwCount|dps", t):
-            window = t[max(0, m.start() - 300): m.end() + 300]
-            for c in CLIENT_ID.finditer(window):
-                v = c.group(1)
-                if v.lower() not in NOT_CLIENT and v not in clients:
-                    clients.append(v)
+    dropped: list[str] = []
+
+    def add(v: str) -> None:
+        if v.lower() in NOT_CLIENT:
+            if v not in dropped:
+                dropped.append(v)
+        elif v not in clients:
+            clients.append(v)
+
+    texts = [html.unescape(_text(r)) for r in pages]
+    for t in texts:                                   # 1순위: DPS 건수 주소의 client_id
+        for m in re.finditer(r"(?i)dps\.daesang\.com/gwCount\.do\?[^\"'\s<>#]*", t):
+            for k, v in parse_qsl(urlsplit("http://" + m.group(0)).query):
+                if k == "client_id" and re.fullmatch(r"[A-Za-z0-9_.\-]{2,64}", v):
+                    add(v)
+    if not clients:                                   # 2순위: 'dps'·'제품정보' 바로 옆의 client_id
+        for t in texts:
+            for m in re.finditer(r"(?i)gwCount|dps|제품정보", t):
+                for c in CLIENT_ID.finditer(t[max(0, m.start() - 200): m.end() + 200]):
+                    add(c.group(1))
     clients = clients[:3]
+    urls: list[str] = []
     for cid in clients:
-        urls.append(SSO_AUTH + "?" + urlencode({"client_id": cid}))
-    return list(dict.fromkeys(urls))[:4], clients
+        urls.append(SSO_AUTH + "?" + urlencode({"response_type": "code", "client_id": cid}))
+        for t in texts:                               # 포털에 같은 client_id 의 입구가 적혀 있으면 그것도 (rd_c_p 등)
+            for m in SSO_AUTH_ABS.finditer(t):
+                u = m.group(0).split("#", 1)[0].rstrip(".,;")
+                if dict(parse_qsl(urlsplit(u).query)).get("client_id") == cid and "+" not in u:
+                    urls.append("https://" + u.split("://", 1)[1])
+    return list(dict.fromkeys(urls))[:4], clients, dropped
 
 
-def clue_snippets(pages: list[Any], limit: int = 16) -> list[str]:
-    """진단용 — 포털·프레임·스크립트에서 DPS 로 넘어가는 단서(gwCount · client_id · sso/auth · redirect_uri · dps …) 앞뒤 약 300자.
-    사번·긴 숫자는 가린다."""
-    out: list[str] = []
-    for r in pages:
-        t = _flat(r)
-        name = urlsplit(r.url).path.rsplit("/", 1)[-1] or r.url
-        upto = -1
-        for m in CLUE.finditer(t):
-            if m.start() < upto:
-                continue
-            a, b = max(0, m.start() - 150), m.end() + 150
-            upto = b
-            out.append("%s: …%s…" % (name, mask(t[a:b])))
-            if len(out) >= limit:
-                return out
-    return out
+def clue_snippets(pages: list[Any], main: int = 12, other: int = 6) -> list[str]:
+    """진단용 — 포털·프레임·스크립트에서 DPS 로 넘어가는 단서 앞뒤 약 300자.
+    DPS 메뉴 단서(gwCount · client_id · dps · 제품정보)를 먼저 main 개, 일반 SSO 단서(sso/auth · openagent …)는 따로 other 개 —
+    포털에 흔한 OpenAgent 들이 자리를 다 차지하지 않게. 사번·토큰·긴 숫자는 가린다."""
+    def grab(pattern: re.Pattern, limit: int) -> list[str]:
+        out: list[str] = []
+        for r in pages:
+            t = _flat(r)
+            name = urlsplit(r.url).path.rsplit("/", 1)[-1] or r.url
+            upto = -1
+            for m in pattern.finditer(t):
+                if m.start() < upto:
+                    continue
+                a, b = max(0, m.start() - 150), m.end() + 150
+                upto = b
+                out.append("%s: …%s…" % (name, mask(t[a:b])))
+                if len(out) >= limit:
+                    return out
+        return out
+
+    return grab(CLUE_MAIN, main) + grab(CLUE, other)
 
 
 def script_source(pages: list[Any], name: str, limit: int = 3000) -> str:
@@ -372,10 +396,11 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
         trace.phase = "portal"
         try:
             pages = portal_pages(session, trace)
-            entries, clients = dps_sso_entries(pages)
+            entries, clients, dropped = dps_sso_entries(pages)
             links = dps_links(pages)
             notes.append("포털에서 연 페이지 %d개 · SSO 입구 후보 %d개 · DPS 링크 후보 %d개" % (len(pages), len(entries), len(links)))
-            notes.append("DPS client_id: %s" % (", ".join(clients) or "못 찾음"))
+            notes.append("DPS client_id: %s%s" % (", ".join(clients) or "못 찾음",
+                                                   " (포털 것이라 뺀 값: %s)" % ", ".join(dropped) if dropped else ""))
             src = script_source(pages, "common_sso.js")
             if src:
                 notes.append("common_sso.js 원문: " + src)

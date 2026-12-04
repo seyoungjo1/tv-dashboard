@@ -9,3 +9,7 @@ account.json
 dps_photos*.csv
 *_photos.csv
 settings.json
+token.txt
+backup/
+.update.lock
+*_v*.bat
