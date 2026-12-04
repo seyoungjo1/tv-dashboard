@@ -153,6 +153,16 @@ class FakeSession:
             if self.mode == "never":
                 return _Resp(url, 200, '<script>location.href="http://dsin.daesang.com";</script>', {"Content-Type": "text/html;charset=UTF-8"})
             return _Resp(url, 200, self.DPS_LOGIN, {"Content-Type": "text/html"})
+        if host == "dps.daesang.com" and (path.startswith("/upload/") or path.startswith("/pimprd/")):
+            from urllib.parse import unquote_to_bytes
+            raw = unquote_to_bytes(path)
+            try:
+                name = raw.decode(getattr(self, "img_enc", "utf-8"))
+            except UnicodeDecodeError:
+                name = ""
+            if name in ("/upload/prdt/img/a b.jpg", "/upload/b.jpg", "/pimprd/final/1108550/v1/simul/홍초저당 석류1.5L.jpg"):
+                return _Resp(url, 200, "JPEG", {"Content-Type": "image/jpeg"})
+            return _Resp(url, 404, "<html>없음</html>", {"Content-Type": "text/html"})
         if host == "dps.daesang.com" and path == "/login/loginProc.do":
             raise AssertionError("DPS 자체 로그인(http)에 비밀번호를 보내면 안 된다")
         raise AssertionError("뜻밖의 요청 %s %s" % (method, url))
@@ -225,10 +235,28 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn("123456", notes)
         self.assertIn("이 길로 DPS 목록을 받았습니다", notes)
 
+    def test_image_check_picks_euc_kr(self):
+        items = [{"SKU": "1108550", "RPST_IMG": "/pimprd/final/1108550/v1/simul/홍초저당 석류1.5L.jpg"},
+                 {"SKU": "1000050", "RPST_IMG": "/upload/b.jpg"}]
+        lst = dps.Listing(dps.rows_from_list(items), 2, ["SKU", "RPST_IMG"], items)
+        self.assertIn("%ED%99%8D%EC%B4%88", lst.rows["1108550"][1])          # 원가분석과 같은 UTF-8
+        for enc, want in (("utf-8", "%ED%99%8D%EC%B4%88"), ("cp949", "%C8%AB%C3%CA")):
+            s = FakeSession(self.pem, self.key, "sso")
+            s.img_enc = enc
+            notes = []
+            got = dps.check_images(s, sso.Trace(), lst, notes)
+            self.assertIn(want, got.rows["1108550"][1], notes)
+            self.assertEqual(got.enc, enc)
+            self.assertEqual(got.rows["1000050"][1], "http://dps.daesang.com/upload/b.jpg")
+            self.assertTrue(any("사진 확인" in n for n in notes))
+        with tempfile.TemporaryDirectory() as d:
+            p, _, _ = dps.save_all_csv(items, Path(d) / "x.csv", "cp949")
+            self.assertIn("%C8%AB%C3%CA", p.read_text(encoding="utf-8-sig"))
+
     def test_post_only(self):
         res, s, _ = self._run("post")
         self._check_rows(res)
-        self.assertEqual(s.calls[-1][0], "POST")
+        self.assertEqual([c[0] for c in s.calls if "prdtInfoTabView" in c[1]][-1], "POST")
 
     def test_never_stops_without_sending_password(self):
         with self.assertRaises(sso.SsoError) as cm:

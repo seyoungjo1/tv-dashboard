@@ -206,7 +206,7 @@ def finish(res: Any, out: Path) -> int:
     p = dps.save_csv(lst.rows, out)
     dps.save_names(lst.rows, ROOT / "out" / "names.json")
     if lst.items:
-        ap, n, c = dps.save_all_csv(lst.items, dps.all_path(out))
+        ap, n, c = dps.save_all_csv(lst.items, dps.all_path(out), lst.enc)
         print("전체 데이터도 저장했습니다: %s (%d줄 × %d칸)" % (ap, n, c))
     log.info("saved %s rows=%d total=%d keys=%s requests=%d", p, len(lst.rows), lst.total, ",".join(lst.keys), len(res.trace.steps))
     for n in res.notes:

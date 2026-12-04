@@ -170,7 +170,7 @@ class Api:
         try:
             p = dps.save_csv(lst.rows, out)
             dps.save_names(lst.rows, self.root / "out" / "names.json")
-            all_info = dps.save_all_csv(lst.items, dps.all_path(out)) if lst.items else None
+            all_info = dps.save_all_csv(lst.items, dps.all_path(out), lst.enc) if lst.items else None
         except OSError as e:
             echo("저장 실패: %s" % e)
             return {"ok": False, "error": "받기는 됐으나 %s 에 저장하지 못했습니다: %s" % (out, e)}

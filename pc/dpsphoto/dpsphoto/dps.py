@@ -48,13 +48,19 @@ AVOID = re.compile(r"(?i)(logout|logoff|signout|pwd|passw|chg|change)")
 
 
 # ── 목록 읽기 ──
-def full_url(p: Any) -> str:
+def full_url(p: Any, enc: str = "utf-8") -> str:
+    """상대경로면 DPS 주소를 붙인다. 한글 파일명은 enc 로 퍼센트 인코딩 — 기본 UTF-8 (원가분석 encodeURI 와 같음),
+    DPS 가 UTF-8 주소로 사진을 못 주면 check_images 가 'cp949'(EUC-KR) 를 고른다."""
     p = str(p or "").strip()
     if not p:
         return ""
     if re.match(r"(?i)^https?:", p):
         return p
-    return DOM + quote(p, safe="/%:?&=#+@;,")          # JS encodeURI 와 같은 범위
+    try:
+        raw = p.encode(enc)
+    except (UnicodeEncodeError, LookupError):
+        raw = p.encode("utf-8")
+    return DOM + quote(raw, safe="/%:?&=#+@;,")          # JS encodeURI 와 같은 범위
 
 
 def name_of(it: dict) -> str:
@@ -68,14 +74,14 @@ def name_of(it: dict) -> str:
     return ""
 
 
-def rows_from_list(items: list) -> dict[str, tuple[str, str, str]]:
+def rows_from_list(items: list, enc: str = "utf-8") -> dict[str, tuple[str, str, str]]:
     """→ {SKU: (SKU, 사진주소, 제품명)}"""
     out: dict[str, tuple[str, str, str]] = {}
     for it in items:
         if not isinstance(it, dict):
             continue
         sku = re.sub(r"\s", "", str(it.get("SKU") or ""))
-        url = full_url(it.get("RPST_IMG"))
+        url = full_url(it.get("RPST_IMG"), enc)
         if sku and url:
             out[sku] = (sku, url, name_of(it))
     return out
@@ -117,6 +123,7 @@ class Listing:
     total: int
     keys: list[str]          # 목록 한 줄의 칸 이름 (값은 뺌) — 제품명 칸이 무엇인지 확인용
     items: list[dict] = field(default_factory=list)   # DPS 가 준 목록 그대로 (사진 없는 SKU 포함) — 전체 데이터 CSV 용
+    enc: str = "utf-8"                                 # 한글 파일명 인코딩 (check_images 가 정한다)
 
 
 def parse_response(r: Any) -> Listing | None:
@@ -478,6 +485,73 @@ def page_summary(r: Any) -> list[str]:
     return out
 
 
+# ── 사진 주소 확인 ──
+def _is_image(r: Any) -> bool:
+    return r.status_code == 200 and (r.headers.get("Content-Type") or "").lower().startswith("image/")
+
+
+def _describe(r: Any) -> str:
+    return "HTTP %s %s %d바이트" % (r.status_code, (r.headers.get("Content-Type") or "?").split(";")[0], len(r.content or b""))
+
+
+def check_images(session: Any, trace: Trace, lst: Listing, notes: list[str], fresh: Callable[[], Any] | None = None) -> Listing:
+    """받은 직후 사진 몇 장을 실제로 열어 본다 (로그인된 세션으로).
+    한글 파일명이 UTF-8 주소로 안 열리고 EUC-KR(cp949) 주소로 열리면 모든 주소를 EUC-KR 로 다시 만든다.
+    fresh 가 있으면 로그인 없는 새 세션으로도 한 장 열어 봐서, 엑셀·브라우저에서 바로 열릴지 알려 준다. 실패해도 받기는 계속."""
+    seen_dirs: set[str] = set()
+    kor, plain = [], []
+    for it in lst.items:
+        p = str(it.get("RPST_IMG") or "").strip()
+        if not p or re.match(r"(?i)^https?:", p) or not str(it.get("SKU") or "").strip():
+            continue
+        d = p.rsplit("/", 1)[0].split("/")[1:3]
+        key = "/".join(d) + ("#k" if not p.isascii() else "#a")
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        (plain if p.isascii() else kor).append(p)
+    samples = kor[:3] + plain[:2]
+    if not samples:
+        return lst
+    trace.phase = "img-check"
+    utf_ok = cp_ok = 0
+    good_url = ""
+    try:
+        for p in samples:
+            u8 = full_url(p, "utf-8")
+            r = request_chain(session, trace, "GET", u8, referer=MAIN_URL)
+            ok8 = _is_image(r)
+            line = "사진 확인 %s: UTF-8 주소 %s" % (p[:120], _describe(r))
+            if ok8:
+                good_url = good_url or u8
+            if not p.isascii():
+                utf_ok += ok8
+                cp = full_url(p, "cp949")
+                if cp != u8:
+                    r2 = request_chain(session, trace, "GET", cp, referer=MAIN_URL)
+                    okc = _is_image(r2)
+                    cp_ok += okc
+                    line += " · EUC-KR 주소 %s" % _describe(r2)
+            notes.append(line)
+        if fresh and good_url:
+            s2 = fresh()
+            try:
+                r3 = request_chain(s2, trace, "GET", good_url)
+                notes.append("로그인 없이 사진 열기: %s — %s" % (_describe(r3), "엑셀·브라우저에서 바로 열립니다" if _is_image(r3)
+                             else "DPS 에 로그인된 브라우저에서만 열릴 수 있습니다"))
+            finally:
+                try:
+                    s2.close()
+                except Exception:
+                    pass
+    except Exception as e:                            # 확인은 덤 — 실패해도 받은 목록은 저장한다
+        notes.append("사진 확인 중단: %s" % (e.__class__.__name__ if not isinstance(e, SsoError) else e))
+    if kor and cp_ok and not utf_ok:
+        notes.append("한글 파일명 사진은 EUC-KR 주소로만 열려서 모든 주소를 EUC-KR 로 만듭니다")
+        return Listing(rows_from_list(lst.items, "cp949"), lst.total, lst.keys, lst.items, "cp949")
+    return lst
+
+
 # ── 전체 흐름 ──
 @dataclass
 class Result:
@@ -508,6 +582,8 @@ def run(user_id: str, password: str, echo: Callable[[str], None] = lambda s: Non
             return login(s, res.trace, user_id, password, echo, login_url=url, notes=res.notes)[0]
 
         res.listing, res.raw = fetch_list(s, res.trace, echo, res.notes, None if cookie else relogin)
+        echo("사진 주소 몇 장을 열어 확인")
+        res.listing = check_images(s, res.trace, res.listing, res.notes, None if session else make_session)
         return res
     except SsoError as e:
         e.result = res          # type: ignore[attr-defined]
@@ -545,7 +621,7 @@ def filter_listing(lst: Listing, prefix: str) -> Listing:
         return lst
     sku = lambda it: re.sub(r"\s", "", str(it.get("SKU") or ""))     # noqa: E731
     return Listing({k: v for k, v in lst.rows.items() if k.startswith(pre)}, lst.total, lst.keys,
-                   [it for it in lst.items if sku(it).startswith(pre)])
+                   [it for it in lst.items if sku(it).startswith(pre)], lst.enc)
 
 
 def prefix_label(prefix: str) -> str:
@@ -566,7 +642,7 @@ def _cell(v: Any) -> str:
     return str(v)
 
 
-def save_all_csv(items: list[dict], path: Path) -> tuple[Path, int, int]:
+def save_all_csv(items: list[dict], path: Path, enc: str = "utf-8") -> tuple[Path, int, int]:
     """DPS 목록의 모든 칸 · 모든 줄(사진 없는 SKU 포함)을 그대로 — 안에 어떤 데이터가 있는지 보려고.
     칸 순서: SKU, 사진주소(RPST_IMG 를 전체 주소로), 그다음 DPS 가 준 순서. → (경로, 줄 수, 칸 수)"""
     cols: list[str] = []
@@ -585,7 +661,7 @@ def save_all_csv(items: list[dict], path: Path) -> tuple[Path, int, int]:
             row = {k: _cell(v) for k, v in it.items()}
             if "SKU" in row:
                 row["SKU"] = re.sub(r"\s", "", row["SKU"])
-            row["사진주소"] = full_url(it.get("RPST_IMG"))
+            row["사진주소"] = full_url(it.get("RPST_IMG"), enc)
             w.writerow([row.get(c, "") for c in head])
     os.replace(tmp, path)
     return path, len(items), len(head)
