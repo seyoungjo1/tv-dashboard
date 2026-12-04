@@ -200,6 +200,7 @@ def finish(res: Any, out: Path) -> int:
         print("목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개)." % lst.total)
         return 1
     p = dps.save_csv(lst.rows, out)
+    dps.save_names(lst.rows, ROOT / "out" / "names.json")
     log.info("saved %s rows=%d total=%d keys=%s requests=%d", p, len(lst.rows), lst.total, ",".join(lst.keys), len(res.trace.steps))
     for n in res.notes:
         print("  · %s" % n)
@@ -207,10 +208,7 @@ def finish(res: Any, out: Path) -> int:
     print("저장했습니다: %s" % p)
     print("  전체 %d개 중 사진 있는 SKU %d개 (열: %s)" % (lst.total, len(lst.rows), ", ".join(dps.CSV_HEADER)))
     if lst.keys:
-        named = sum(1 for r in lst.rows.values() if r[2])
         print("  DPS 목록의 칸 이름: %s" % ", ".join(lst.keys))
-        if not named:
-            print("  ※ 제품명 칸을 못 찾았습니다 — 위 칸 이름 줄을 보내 주시면 맞추겠습니다.")
     if res.password_notice:
         log.warning("password notice: %s", res.password_notice)
         print("\n" + "!" * 60)

@@ -151,6 +151,7 @@ class Api:
         out = self.out()
         try:
             p = dps.save_csv(lst.rows, out)
+            dps.save_names(lst.rows, self.root / "out" / "names.json")
         except OSError as e:
             echo("저장 실패: %s" % e)
             return {"ok": False, "error": "받기는 됐으나 %s 에 저장하지 못했습니다: %s" % (out, e)}
@@ -171,6 +172,10 @@ class Api:
             rows = read_csv(out)
         except (OSError, ValueError, csv.Error) as e:
             return {"ok": False, "error": "CSV 를 읽지 못했습니다: %s" % e}
+        from .dps import load_names
+
+        names = load_names(self.root / "out" / "names.json")
+        rows = [r[:2] + [names.get(r[0], "") if len(r) < 3 else r[2]] for r in rows if len(r) >= 2]
         q = q.strip().lower()
         hit = [r for r in rows if not q or any(q in c.lower() for c in r)]
         return {"ok": True, "rows": hit[:limit], "total": len(rows), "matched": len(hit)}

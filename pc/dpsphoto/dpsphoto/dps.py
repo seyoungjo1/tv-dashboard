@@ -41,8 +41,8 @@ PARAMS = ("tabNm=ALL&menuOpenCss=&dtlSku=&scroll=&total_prdsch=&cate1=&cate2=&ca
           "&start_year=&start_month=&end_year=&end_month=&pageNum=1&mate_nm=&sku=&barcode="
           "&search_pm=&manufaturer=&itemnumber=&main_comp=&food_type=&sortOut=sort_cnt"
           "&rowCount=10000&back_flag=N")
-NAME_KEYS = ("PRDT_NM", "PRDT_NAME", "PRD_NM", "PROD_NM", "GOODS_NM", "ITEM_NM", "SKU_NM")
-CSV_HEADER = ["SKU", "사진주소", "제품명"]      # SKU·주소가 앞 두 칸 — 원가분석 제품 사진 칸(코드 링크 2열)과 같은 순서
+NAME_KEYS = ("MATE_NM", "PRDT_NM", "PRDT_NAME", "PRD_NM", "PROD_NM", "GOODS_NM", "ITEM_NM", "SKU_NM")
+CSV_HEADER = ["SKU", "사진주소"]      # SKU·주소가 앞 두 칸 — 원가분석 제품 사진 칸(코드 링크 2열)과 같은 순서
 JSON_HEADERS = {"Accept": "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest"}
 AVOID = re.compile(r"(?i)(logout|logoff|signout|pwd|passw|chg|change)")
 
@@ -532,9 +532,27 @@ def save_csv(rows: dict[str, tuple[str, str, str]], path: Path) -> Path:
         w = csv.writer(f)
         w.writerow(CSV_HEADER)
         for k in sorted(rows):
-            w.writerow(rows[k])
+            w.writerow(rows[k][:2])                 # 제품명은 화면 표시용 — CSV 는 SKU·사진주소 두 칸
     os.replace(tmp, path)
     return path
+
+
+def save_names(rows: dict[str, tuple[str, str, str]], path: Path) -> None:
+    """제품명은 CSV 에 넣지 않고 화면 표·검색용으로만 out/names.json 에 둔다 ({SKU: 제품명})."""
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({k: v[2] for k, v in rows.items() if v[2]}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_names(path: Path) -> dict[str, str]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def convert_file(src: Path) -> tuple[Path, int]:
@@ -560,10 +578,10 @@ def console_snippet() -> str:
     bom = json.dumps("\ufeff")
     return ("(async()=>{const r=await fetch('/product/prdtInfoTabView.do',{method:'POST',headers:{'Content-Type':"
             "'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest'},body:'" + PARAMS + "'});"
-            "const j=await r.json();const NK=" + json.dumps(list(NAME_KEYS)) + ";const m={};"
+            "const j=await r.json();const m={};"
             "for(const it of (j.list||[])){const s=String(it.SKU||'').replace(/\\s/g,'');let p=String(it.RPST_IMG||'').trim();"
-            "if(!s||!p)continue;p=/^https?:/i.test(p)?p:'http://dps.daesang.com'+encodeURI(p);let n='';"
-            "for(const k of NK){if(it[k]){n=String(it[k]).trim();break;}}m[s]=[s,p,n];}"
+            "if(!s||!p)continue;p=/^https?:/i.test(p)?p:'http://dps.daesang.com'+encodeURI(p);"
+            "m[s]=[s,p];}"
             "const q=v=>'\"'+String(v).replace(/\"/g,'\"\"')+'\"';"
             "const lines=[" + header + "].concat(Object.keys(m).sort().map(k=>m[k].map(q).join(',')));"
             "const b=new Blob([" + bom + "+lines.join('\\r\\n')],{type:'text/csv'});const a=document.createElement('a');"

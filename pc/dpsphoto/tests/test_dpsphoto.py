@@ -17,7 +17,7 @@ PW = "Secret!1"
 DPS_JSON = json.dumps({"totalcount": 4, "list": [
     {"SKU": "1000029", "PRDT_NM": "청정원 \"순창\" 고추장, 1kg", "RPST_IMG": "/upload/prdt/img/a b.jpg", "BRAND": "x"},
     {"SKU": "1000043", "PRDT_NM": "사진 없음", "RPST_IMG": ""},
-    {"SKU": " 1000050", "PRDT_NM": "된장", "RPST_IMG": "http://dps.daesang.com/upload/b.jpg"},
+    {"SKU": " 1000050", "MATE_NM": "된장", "RPST_IMG": "http://dps.daesang.com/upload/b.jpg"},
     {"SKU": "", "RPST_IMG": "/z.jpg"}]}, ensure_ascii=False)
 
 
@@ -260,7 +260,7 @@ class FileTests(unittest.TestCase):
             raw = p.read_bytes()
             self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
             rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
-            self.assertEqual(rows, [["SKU", "사진주소", "제품명"], ["1", "http://x/1.jpg", ""], ["2", "http://x/2.jpg", '가, "나"']])
+            self.assertEqual(rows, [["SKU", "사진주소"], ["1", "http://x/1.jpg"], ["2", "http://x/2.jpg"]])
 
     def test_convert_product_images_and_raw(self):
         with tempfile.TemporaryDirectory() as d:
@@ -271,7 +271,7 @@ class FileTests(unittest.TestCase):
             self.assertEqual(dps.convert_file(a)[1], 1)
             p, n = dps.convert_file(b)
             self.assertEqual(n, 1)
-            self.assertIn("7,http://dps.daesang.com/u/7.jpg,햇반", p.read_text(encoding="utf-8-sig"))
+            self.assertIn("7,http://dps.daesang.com/u/7.jpg\n", p.read_text(encoding="utf-8-sig").replace("\r\n", "\n"))
 
     def test_console_snippet_is_ascii(self):
         s = dps.console_snippet()
@@ -317,7 +317,10 @@ class UiTests(unittest.TestCase):
             self.assertEqual((code, r["ok"], r["rows"], r["total"]), (200, True, 2, 4))
             self.assertTrue((Path(d) / "sub" / "dps_photos.csv").is_file())
             _, rows = api.dispatch("GET", "/api/rows", {"q": ["된장"]}, {})
-            self.assertEqual([x[0] for x in rows["rows"]], ["1000050"])
+            self.assertEqual([x[0] for x in rows["rows"]], ["1000050"])           # 제품명은 names.json 에서
+            self.assertEqual(rows["rows"][0][2], "된장")
+            with open(Path(d) / "sub" / "dps_photos.csv", encoding="utf-8-sig") as f:
+                self.assertEqual(next(csv.reader(f)), ["SKU", "사진주소"])
             self.assertEqual(api.state()["last"]["rows"], 2)
             with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "never")):
                 _, r = api.dispatch("POST", "/api/fetch", {}, {})
