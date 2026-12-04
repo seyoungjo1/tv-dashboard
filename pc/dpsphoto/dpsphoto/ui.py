@@ -76,7 +76,8 @@ class Api:
             except (OSError, ValueError, csv.Error):
                 last["warning"] = "CSV 를 읽지 못했습니다"
         return {"ok": True, "version": __version__, "root": str(self.root), "account": account.load(self.root).describe(),
-                "settings": {"output_path": str(cfg.get("output_path") or ""), "resolved_output": str(out)},
+                "settings": {"output_path": str(cfg.get("output_path") or ""), "resolved_output": str(out),
+                             "sku_prefix": settings.sku_prefix(cfg)},
                 "last": last, "password_notice": self.notice, "busy": BUSY[0],
                 "log_path": str(self.root / "out" / "dpsphoto.log")}
 
@@ -104,6 +105,16 @@ class Api:
     def setting(self, body: dict[str, Any]) -> dict[str, Any]:
         from . import settings
 
+        if "sku_prefix" in body:
+            try:
+                v = settings.clean_prefix(str(body.get("sku_prefix") or ""))
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            settings.save(self.root, sku_prefix=v)
+            from .dps import prefix_label
+
+            echo("거르기: %s" % prefix_label(v))
+            return {"ok": True, "sku_prefix": v, "label": prefix_label(v)}
         if "output_path" not in body:
             return {"ok": False, "error": "바꿀 것이 없습니다"}
         v = str(body.get("output_path") or "").strip().strip('"')
@@ -144,12 +155,16 @@ class Api:
             return {"ok": False, "error": str(e), "login_ok": bool(r and r.login_ok), "cookie": bool(cookie),
                     "trace": r.trace.rows() if r else [], "notes": r.notes if r else [],
                     "summary": [x.strip() for x in summary_lines(r)] if r else []}
-        lst = res.listing
+        from . import settings
+
+        prefix = settings.sku_prefix(settings.load(self.root))
+        lst = dps.filter_listing(res.listing, prefix)
         for n in res.notes:
             echo("· " + n)
+        echo("거르기: %s" % dps.prefix_label(prefix))
         if not lst.rows:
-            echo("목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개)" % lst.total)
-            return {"ok": False, "error": "목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개)" % lst.total,
+            echo("목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개, %s)" % (lst.total, dps.prefix_label(prefix)))
+            return {"ok": False, "error": "목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개, %s)" % (lst.total, dps.prefix_label(prefix)),
                     "keys": lst.keys, "trace": res.trace.rows(), "notes": res.notes}
         out = self.out()
         try:
@@ -170,7 +185,7 @@ class Api:
         return {"ok": True, "path": str(p), "rows": len(lst.rows), "total": lst.total, "named": named, "keys": lst.keys,
                 "requests": len(res.trace.steps), "notes": res.notes, "password_notice": res.password_notice,
                 "all_path": str(all_info[0]) if all_info else "", "all_rows": all_info[1] if all_info else 0,
-                "all_cols": all_info[2] if all_info else 0}
+                "all_cols": all_info[2] if all_info else 0, "filter": dps.prefix_label(prefix)}
 
     def rows(self, q: str, limit: int) -> dict[str, Any]:
         out = self.out()

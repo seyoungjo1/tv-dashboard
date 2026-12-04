@@ -195,9 +195,13 @@ def fallback(out: Path) -> int:
 def finish(res: Any, out: Path) -> int:
     from . import dps
 
-    lst = res.listing
+    from . import settings
+
+    prefix = settings.sku_prefix(settings.load(ROOT))
+    lst = dps.filter_listing(res.listing, prefix)
+    print("거르기: %s (화면에서 바꿀 수 있습니다)" % dps.prefix_label(prefix))
     if not lst.rows:
-        print("목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개)." % lst.total)
+        print("목록은 받았으나 사진 있는 SKU 가 0개입니다 (전체 %s개, %s)." % (lst.total, dps.prefix_label(prefix)))
         return 1
     p = dps.save_csv(lst.rows, out)
     dps.save_names(lst.rows, ROOT / "out" / "names.json")

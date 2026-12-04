@@ -321,12 +321,23 @@ class UiTests(unittest.TestCase):
             self.assertEqual(rows["rows"][0][2], "된장")
             with open(Path(d) / "sub" / "dps_photos.csv", encoding="utf-8-sig") as f:
                 self.assertEqual(next(csv.reader(f)), ["SKU", "사진주소"])
-            self.assertEqual((r["all_rows"], r["all_cols"]), (4, 6))           # 사진 없는 SKU 까지 모든 줄 · 모든 칸
+            self.assertEqual((r["all_rows"], r["all_cols"]), (3, 6))           # 사진 없는 SKU 까지 · 기본 거르기 '1' 로 SKU 빈 줄은 빠짐
             with open(Path(d) / "sub" / "dps_photos_all.csv", encoding="utf-8-sig") as f:
                 allrows = list(csv.reader(f))
             self.assertEqual(allrows[0][:3], ["SKU", "사진주소", "PRDT_NM"])
             self.assertEqual(set(allrows[0]), {"SKU", "사진주소", "PRDT_NM", "RPST_IMG", "BRAND", "MATE_NM"})
-            self.assertEqual([x[0] for x in allrows[1:]], ["", "1000029", "1000043", "1000050"])
+            self.assertEqual([x[0] for x in allrows[1:]], ["1000029", "1000043", "1000050"])
+            self.assertEqual(api.state()["settings"]["sku_prefix"], "1")
+            self.assertFalse(api.setting({"sku_prefix": "1;rm"})["ok"])
+            self.assertEqual(api.setting({"sku_prefix": " 2, 9 "})["sku_prefix"], "2,9")
+            with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "portal")):
+                _, r2 = api.dispatch("POST", "/api/fetch", {}, {})
+            self.assertFalse(r2["ok"])                                           # 2·9 로 시작하는 SKU 는 없다
+            self.assertIn("SKU 2 또는 9 로 시작하는 것만", r2["error"])
+            self.assertTrue(api.setting({"sku_prefix": ""})["ok"])               # 빈칸 = 전부
+            with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "portal")):
+                _, r3 = api.dispatch("POST", "/api/fetch", {}, {})
+            self.assertEqual((r3["rows"], r3["all_rows"]), (2, 4))
             self.assertTrue(api.state()["last"]["all_exists"])
             self.assertEqual(api.state()["last"]["rows"], 2)
             with mock.patch.object(dps, "make_session", lambda: FakeSession(pem, key, "never")):

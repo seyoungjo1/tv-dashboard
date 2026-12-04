@@ -538,6 +538,20 @@ def save_csv(rows: dict[str, tuple[str, str, str]], path: Path) -> Path:
     return path
 
 
+def filter_listing(lst: Listing, prefix: str) -> Listing:
+    """SKU 앞자리로 거른다 ('1' 이면 1 로 시작하는 SKU 만, '1,2' 는 둘 중 하나, 빈칸이면 그대로). total 은 DPS 전체 수 그대로."""
+    pre = tuple(p for p in (x.strip() for x in str(prefix or "").split(",")) if p)
+    if not pre:
+        return lst
+    sku = lambda it: re.sub(r"\s", "", str(it.get("SKU") or ""))     # noqa: E731
+    return Listing({k: v for k, v in lst.rows.items() if k.startswith(pre)}, lst.total, lst.keys,
+                   [it for it in lst.items if sku(it).startswith(pre)])
+
+
+def prefix_label(prefix: str) -> str:
+    return "SKU %s 로 시작하는 것만" % " 또는 ".join(p for p in prefix.split(",") if p) if prefix else "SKU 전부"
+
+
 def all_path(out: Path) -> Path:
     """사진 CSV 옆의 전체 데이터 CSV — dps_photos.csv → dps_photos_all.csv"""
     out = Path(out)
