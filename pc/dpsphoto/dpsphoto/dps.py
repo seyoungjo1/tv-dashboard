@@ -8,7 +8,10 @@
 DPS 로 들어가는 길 (SSO 로그인 뒤 — sso.login)
     1. GET  조회 주소 (원가분석 openDpsQuery 와 같은 GET)                 → 목록이면 끝
     2. 포털 http://dsp.daesang.com/portal.nsf/FirstPage/Portal_10 (사람이 DPS 를 클릭해 들어가는 곳) 과 그 프레임·스크립트에서
-       DPS 로 가는 링크를 찾아 클릭한 것처럼 따라간 뒤 1 을 다시 — 브라우저는 이 클릭으로 DPS 에 SSO 표를 넘긴다
+       DPS 메뉴의 client_id(gwCount.do?empNo=…&client_id=…)를 찾아 https://dsin.daesang.com/sso/auth?client_id=… 를
+       클릭한 것처럼 따라간 뒤 1 을 다시 — 포털이 client_id=sso_client 로 들어가는 것과 같은 길이라고 본다 (실서버 확인 전 추정).
+       그다음 DPS 로 가는 링크들. 어느 쪽이든 common_sso.js 원문과 단서 문장을 진단에 남긴다.
+       (s4bridge 의 SAP 는 다른 길: 그룹웨어 커넥터 에이전트 → 암호화 userid → sso.jsp → MYSAPSSO2)
     3. GET  http://dps.daesang.com/main.do → 전달 폼(숨은 칸만)·location·meta refresh 를 따라간 뒤 1 을 다시
        (2·3 에서 dsin 로그인 화면으로 보내지면 그 주소(HTTPS)로 SSO 로그인을 한 번 더)
     4. POST 조회 주소 (DPS 화면이 쓰는 것과 같은 POST — 비밀번호 없음)       → 목록이면 끝
@@ -186,13 +189,30 @@ def next_hop(session: Any, trace: Trace, r: Any) -> Any:
 
 
 PORTAL_URL = "http://dsp.daesang.com/portal.nsf/FirstPage/Portal_10?opendocument"
+SSO_AUTH = "https://dsin.daesang.com/sso/auth"
 DPS_ABS = re.compile(r"""(?i)(?:https?:)?//dps\.daesang\.com[^"'\s<>\\)]*""")
 DPS_REL = re.compile(r"""["']([^"'\s<>]*dps[^"'\s<>]*)["']""", re.I)
 NOT_PAGE = re.compile(r"(?i)(\.(gif|png|jpe?g|css|js|ico|svg)(\?|$)|/upload/)")
+# 메뉴와 상관없는 라이브러리·다국어 문자열 파일 — 지난번엔 이것들로 16개 한도를 다 써서 정작 볼 곳을 못 봤다
+LIB_SCRIPT = re.compile(r"(?i)(jquery|_ko\.js|thickbox|dtree|stringcontrol|xmlviewloadingmsg|whoisonline)")
+CLIENT_ID = re.compile(r"""(?i)client_id\s*(?:=|:|,)\s*["']?([A-Za-z0-9_.\-]{2,64})""")
+SSO_AUTH_ABS = re.compile(r"""(?i)https?://dsin\.daesang\.com/sso/auth\?[^"'\s<>\\]*""")
+CLUE = re.compile(r"(?i)(gwCount|client_id|sso/auth|redirect_uri|dps\.daesang|dps%2e|openagent|dbconnector|sso\.jsp|eMatePTK|ssoLogin)")
+NOT_CLIENT = {"sso_client", "client_id", "clientid", "undefined", "null"}
 
 
 def _text(r: Any) -> str:
     return r.content.decode("utf-8", "replace")
+
+
+def _flat(r: Any) -> str:
+    return re.sub(r"\s+", " ", _text(r))
+
+
+def mask(s: str) -> str:
+    """진단 글에서 사번·긴 숫자는 가린다 (client_id 같은 앱 이름은 그대로)."""
+    s = re.sub(r"(?i)(emp_?no\s*[=:]\s*[\"']?)[^&\"'\s<>,;)]+", r"\1…", s)
+    return re.sub(r"\d{5,}", lambda m: "#" * len(m.group(0)), s)
 
 
 def follow(session: Any, trace: Trace, url: str, relogin: Callable[[str], Any] | None, referer: str = "") -> Any:
@@ -225,14 +245,16 @@ def follow(session: Any, trace: Trace, url: str, relogin: Callable[[str], Any] |
     return r
 
 
-def portal_pages(session: Any, trace: Trace) -> list[Any]:
-    """포털(Portal_10)과 그 안의 프레임·스크립트 파일을 연다 — DPS 메뉴 링크를 찾기 위해 (실행은 안 하고 글자만 읽는다)."""
+def portal_pages(session: Any, trace: Trace, limit: int = 28) -> list[Any]:
+    """포털(Portal_10)과 그 안의 프레임·스크립트 파일을 연다 — DPS 메뉴가 어떻게 들어가는지 보려고 (실행은 안 하고 글자만 읽는다).
+    프레임을 먼저, 라이브러리·다국어 파일은 건너뛴다."""
     first = request_chain(session, trace, "GET", PORTAL_URL)
     pages, seen = [first], {PORTAL_URL, first.url}
     pending = list(page_resources(first))
-    while pending and len(pages) < 16:
-        u, _kind = pending.pop(0)
-        if u in seen or not frame_allowed(u):
+    while pending and len(pages) < limit:
+        pending.sort(key=lambda x: 0 if x[1] in ("frame", "iframe") else 1)
+        u, kind = pending.pop(0)
+        if u in seen or not frame_allowed(u) or (kind == "script" and LIB_SCRIPT.search(urlsplit(u).path)):
             continue
         seen.add(u)
         try:
@@ -240,13 +262,14 @@ def portal_pages(session: Any, trace: Trace) -> list[Any]:
         except Exception:
             continue
         pages.append(r)
-        if _kind in ("frame", "iframe"):
+        if kind in ("frame", "iframe"):
             pending.extend(page_resources(r))
     return pages
 
 
 def dps_links(pages: list[Any]) -> list[str]:
-    """페이지 글자에서 DPS 로 가는 주소 후보 — 절대 주소(dps.daesang.com) 먼저, 그다음 'dps' 가 든 상대 주소."""
+    """페이지 글자에서 DPS 로 가는 주소 후보 — 절대 주소(dps.daesang.com) 먼저, 그다음 'dps' 가 든 상대 주소.
+    gwCount.do 는 클릭 수를 세는 곳(응답 '0')이라 맨 뒤로."""
     found: list[str] = []
     for r in pages:
         t = _text(r)
@@ -263,21 +286,61 @@ def dps_links(pages: list[Any]) -> list[str]:
     for u in found:
         if _company(u) and not NOT_PAGE.search(u) and not AVOID.search(urlsplit(u).path) and u not in out:
             out.append(u)
-    return out
+    return sorted(out, key=lambda u: "gwcount" in u.lower())
 
 
-def dps_mentions(pages: list[Any], limit: int = 8) -> list[str]:
-    """진단용 — 포털 글자에서 'dps' 가 나오는 곳 앞뒤 (메뉴가 스크립트로 만들어지는 경우 어떤 모양인지 보려고)."""
+def dps_sso_entries(pages: list[Any]) -> tuple[list[str], list[str]]:
+    """DPS 메뉴가 회사 SSO(dsin)로 들어가는 입구 후보 — (주소들, 찾은 client_id 들).
+    포털 DPS 메뉴는 gwCount.do?empNo=…&client_id=… 로 클릭 수를 세고, 브라우저는 같은 client_id 로 dsin SSO 를 연다고 본다
+    (포털 자신이 client_id=sso_client 로 dsin 에 로그인하는 것과 같은 방식). 아직 실제 서버에서 확인 전인 추정."""
+    urls: list[str] = []
+    clients: list[str] = []
+    for r in pages:
+        t = _text(r)
+        for m in SSO_AUTH_ABS.finditer(t):
+            u = m.group(0).rstrip(".,;")
+            q = dict(parse_qsl(urlsplit(u).query, keep_blank_values=True))
+            cid = q.get("client_id", "")
+            if cid and cid.lower() not in NOT_CLIENT and "+" not in u:
+                urls.append("https://" + u.split("://", 1)[1])
+        for m in re.finditer(r"(?i)gwCount|dps", t):
+            window = t[max(0, m.start() - 300): m.end() + 300]
+            for c in CLIENT_ID.finditer(window):
+                v = c.group(1)
+                if v.lower() not in NOT_CLIENT and v not in clients:
+                    clients.append(v)
+    clients = clients[:3]
+    for cid in clients:
+        urls.append(SSO_AUTH + "?" + urlencode({"client_id": cid}))
+    return list(dict.fromkeys(urls))[:4], clients
+
+
+def clue_snippets(pages: list[Any], limit: int = 16) -> list[str]:
+    """진단용 — 포털·프레임·스크립트에서 DPS 로 넘어가는 단서(gwCount · client_id · sso/auth · redirect_uri · dps …) 앞뒤 약 300자.
+    사번·긴 숫자는 가린다."""
     out: list[str] = []
     for r in pages:
-        t = re.sub(r"\s+", " ", _text(r))
-        for m in re.finditer(r"(?i)dps", t):
-            snip = t[max(0, m.start() - 70): m.end() + 90]
-            if snip not in out:
-                out.append(snip)
+        t = _flat(r)
+        name = urlsplit(r.url).path.rsplit("/", 1)[-1] or r.url
+        upto = -1
+        for m in CLUE.finditer(t):
+            if m.start() < upto:
+                continue
+            a, b = max(0, m.start() - 150), m.end() + 150
+            upto = b
+            out.append("%s: …%s…" % (name, mask(t[a:b])))
             if len(out) >= limit:
                 return out
     return out
+
+
+def script_source(pages: list[Any], name: str, limit: int = 3000) -> str:
+    """진단용 — 스크립트 파일 원문(공백만 줄임). common_sso.js 처럼 짧고 SSO 길을 만드는 파일을 통째로 보려고."""
+    for r in pages:
+        if urlsplit(r.url).path.lower().endswith("/" + name.lower()):
+            t = _flat(r).strip()
+            return mask(t[:limit]) + (" …(%d자 중 앞부분)" % len(t) if len(t) > limit else "")
+    return ""
 
 
 def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: list[str],
@@ -305,21 +368,32 @@ def fetch_list(session: Any, trace: Trace, echo: Callable[[str], None], notes: l
     r, got = get("dps-query")
     if got is None:
         notes.append("첫 조회는 목록이 아니었음 (HTTP %s)" % r.status_code)
-        echo("DPS 2/4 포털(Portal_10)에서 DPS 메뉴 링크를 찾아 클릭한 것처럼 들어가 봅니다")
+        echo("DPS 2/4 포털(Portal_10)에서 DPS 메뉴를 찾아, 클릭한 것처럼 회사 SSO 로 들어가 봅니다")
         trace.phase = "portal"
         try:
             pages = portal_pages(session, trace)
+            entries, clients = dps_sso_entries(pages)
             links = dps_links(pages)
-            notes.append("포털에서 연 페이지 %d개 · DPS 링크 후보 %d개" % (len(pages), len(links)))
-            if not links:
-                for snip in dps_mentions(pages):
-                    notes.append("포털 속 'dps' 흔적: " + snip)
-            for i, link in enumerate(links[:4], 1):
-                notes.append("DPS 링크 %d: %s" % (i, safe_url_names(link)))
-                trace.phase = "portal-link%d" % i
-                follow(session, trace, link, relogin, referer=PORTAL_URL)
+            notes.append("포털에서 연 페이지 %d개 · SSO 입구 후보 %d개 · DPS 링크 후보 %d개" % (len(pages), len(entries), len(links)))
+            notes.append("DPS client_id: %s" % (", ".join(clients) or "못 찾음"))
+            src = script_source(pages, "common_sso.js")
+            if src:
+                notes.append("common_sso.js 원문: " + src)
+            for snip in clue_snippets(pages):
+                notes.append("단서 " + snip)
+            tries = [("portal-sso", u) for u in entries] + [("portal-link", u) for u in links[:4]]
+            for i, (kind, link) in enumerate(tries, 1):
+                notes.append("%s %d: %s" % ("SSO 입구" if kind == "portal-sso" else "DPS 링크", i, mask(link if kind == "portal-sso" else safe_url_names(link))))
+                trace.phase = "%s%d" % (kind, i)
+                try:
+                    end = follow(session, trace, link, relogin, referer=PORTAL_URL)
+                    notes.append("  → 끝 화면 %s (HTTP %s)" % (safe_url_names(end.url), end.status_code))
+                except SsoError as e:
+                    notes.append("  → 실패: %s" % e)
+                    continue
                 r, got = get("dps-query-p%d" % i)
                 if got is not None:
+                    notes.append("  → 이 길로 DPS 목록을 받았습니다")
                     break
         except SsoError as e:
             notes.append("포털 열기 실패: %s" % e)
@@ -355,6 +429,9 @@ def page_summary(r: Any) -> list[str]:
     ctype = (getattr(r, "headers", {}) or {}).get("Content-Type", "")
     t = soup.title.get_text(" ", strip=True) if soup.title else ""
     out.append("형식 %s · %d바이트%s" % (ctype or "?", len(r.content), " · 제목 " + t[:60] if t else ""))
+    if "javascript" in ctype.lower() or urlsplit(r.url).path.lower().endswith(".js"):
+        out.append("코드: %s" % mask(_flat(r).strip()[:200]))
+        return out
     for form in soup.select("form")[:4]:
         action = urljoin(r.url, form.get("action") or r.url)
         names = ["%s(%s)" % (e.get("name"), (e.get("type") or "text").lower()) for e in form.select("input[name]")][:12]

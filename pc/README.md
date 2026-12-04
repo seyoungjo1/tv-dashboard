@@ -177,7 +177,9 @@ dsin 로그인 페이지 → 공개키로 비밀번호 암호화 → SSO 전달 
   - `dps_photos.bat /q` — 묻지 않고 받기만, pause 없음 → **작업 스케줄러**에 등록 (화면에서 정한 경로에 저장). 종료 코드 0 저장 · 1 실패 · 2 저장된 계정 없음.
   - `dps_photos.bat fetch` — 글자 화면으로 받기. `dps_photos.bat account` — 비밀번호 다시 저장.
   - 저장 파일이나 원가분석 `product_images.json` 을 bat 에 끌어다 놓으면 `<이름>_photos.csv`.
-- DPS 로 가는 길: ① 조회(GET) → ② 포털 `Portal_10`(사람이 DPS 를 클릭해 들어가는 곳)과 그 프레임·스크립트에서 **DPS 링크를 찾아 클릭한 것처럼** 따라감
+- DPS 로 가는 길: ① 조회(GET) → ② 포털 `Portal_10`(사람이 DPS 를 클릭해 들어가는 곳)에서 DPS 메뉴의 `client_id`(gwCount.do?empNo=…&client_id=…)를 찾아
+  `https://dsin.daesang.com/sso/auth?client_id=…` 를 **클릭한 것처럼** 따라감(포털이 `sso_client` 로 들어가는 것과 같은 길이라는 추정 — 1.2.0 에서 실서버 확인 중),
+  그다음 DPS 링크들. common_sso.js 원문과 단서 문장(사번은 가림)을 진단에 남김
   → ③ DPS 첫 화면(main.do)의 전달 폼·이동을 따라감 (②③ 에서 dsin 로그인 화면으로 보내지면 그 주소(HTTPS)로 SSO 로그인을 한 번 더) → ④ 화면과 같은 POST.
   각 단계 뒤에 조회를 다시 합니다. 브라우저에서는 포털의 DPS 클릭이 SSO 표를 넘겨 DPS 세션을 만들기 때문에, DPS 주소로 바로 가면 dsin 으로 돌려보내집니다.
   **DPS 자체 로그인 화면이 나와도 거기에는 비밀번호를 보내지 않습니다**(http 라서). 끝내 안 되면 `out/last_response.html` 에 응답을 남깁니다.

@@ -68,7 +68,7 @@ class FakeSession:
     def _dps_allowed(self):
         if "Cookie" in self.headers:
             return self.headers["Cookie"] == "JSESSIONID=good"
-        return {"sso": self.sso_ok, "wake": self.dps_ok, "portal": self.dps_ok, "post": self.sso_ok, "never": False}[self.mode]
+        return {"sso": self.sso_ok, "wake": self.dps_ok, "portal": self.dps_ok, "gw": self.dps_ok, "post": self.sso_ok, "never": False}[self.mode]
 
     def request(self, method, url, data=None, headers=None, timeout=None, allow_redirects=True):
         assert allow_redirects is False
@@ -79,6 +79,8 @@ class FakeSession:
             return _Resp(url, 200, "<html><title>대상 SSO</title>포털 홈</html>")
         if host == "dsin.daesang.com" and path == "/sso/auth":
             self.client = q.get("client_id", [""])[0]
+            if self.mode == "gw" and self.sso_ok and self.client == "dps_client":   # 이미 로그인된 dsin → 코드 들고 DPS 로
+                return _Resp(url, 302, "", {"Location": "http://dps.daesang.com/sso/callback.do?code=C2"})
             return _Resp(url, 200, '<form id="signin-form" method="post" action="/sso/login">'
                          '<input name="encsymka"><input name="c_r_t" value="CSRF1"><input name="user_id">'
                          '<input name="user_id_enc"><input name="pw_enc"></form><input id="public-key" value="%s">' % self.pem)
@@ -94,6 +96,17 @@ class FakeSession:
             return _Resp(url, 302, "", {"Location": "http://dsp.daesang.com/"})
         if host == "dsp.daesang.com" and path == "/portal.nsf/FirstPage/Portal_10" and self.mode == "portal":
             return _Resp(url, 200, '<frameset><frame src="/portal.nsf/menu?OpenForm"><frame src="/logout.nsf"></frameset>')
+        if host == "dsp.daesang.com" and path == "/portal.nsf/FirstPage/Portal_10" and self.mode == "gw":   # 실제로 본 모양
+            return _Resp(url, 200, '<script src="/gw_resource/js/link/jquery.js"></script>'
+                         '<script src="/gw_resource/js/link/common_sso.js"></script>'
+                         '<a href="javascript:goSso(\'http://dps.daesang.com/gwCount.do?empNo=123456&client_id=dps_client\')">DPS</a>')
+        if host == "dsp.daesang.com" and path.endswith("/jquery.js"):
+            raise AssertionError("라이브러리 파일은 열지 않는다")
+        if host == "dsp.daesang.com" and path.endswith("/common_sso.js"):
+            return _Resp(url, 200, 'function goSso(u){ $.get(u); window.open("https://dsin.daesang.com/sso/auth?client_id=" + cid); }',
+                         {"Content-Type": "application/x-javascript"})
+        if host == "dps.daesang.com" and path == "/gwCount.do":
+            return _Resp(url, 200, "0")
         if host == "dsp.daesang.com" and path == "/portal.nsf/menu":
             return _Resp(url, 200, '<a href="#" onclick="window.open(\'http://dps.daesang.com/sso/entry.do?from=portal\')">DPS</a>'
                          '<img src="/img/dps_logo.gif">')
@@ -181,6 +194,20 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(any(u.startswith("https://dsin.daesang.com/sso/auth?client_id=dps_client") for u in urls))
         self.assertEqual(sum(1 for c in s.calls if c[0] == "POST" and "dsin" in c[1]), 2)     # 처음 + DPS 용 한 번 더
         self.assertFalse(any("dps_logo" in u for u in urls))
+
+    def test_portal_client_id_to_dsin_sso(self):
+        res, s, _ = self._run("gw")
+        self._check_rows(res)
+        urls = [c[1] for c in s.calls]
+        self.assertIn("https://dsin.daesang.com/sso/auth?client_id=dps_client", urls)
+        self.assertEqual(sum(1 for c in s.calls if c[0] == "POST" and "dsin" in c[1]), 1)     # 로그인은 처음 한 번뿐
+        self.assertFalse(any("gwCount" in u for u in urls))
+        notes = "\n".join(res.notes)
+        self.assertIn("DPS client_id: dps_client", notes)
+        self.assertIn("common_sso.js 원문: function goSso", notes)
+        self.assertIn("empNo=…", notes)
+        self.assertNotIn("123456", notes)
+        self.assertIn("이 길로 DPS 목록을 받았습니다", notes)
 
     def test_post_only(self):
         res, s, _ = self._run("post")
