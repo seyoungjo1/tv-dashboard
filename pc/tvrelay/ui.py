@@ -699,6 +699,8 @@ class Api:
 
     # ── TV 가 아직 받지 않은 올리기 ──
     QUEUED_MAX_AGE = 3 * 24 * 3600
+    PREVIEW_FILE_MAX = 16 * 1024 * 1024     # GitHub 로 받는 미리보기: 이보다 큰 파일은 받지 않는다
+    PREVIEW_JOB_MAX = 8 * 1024 * 1024       # 미리보기 작업 하나에 담는 크기
 
     def _load_queued(self) -> dict[str, dict[str, Any]]:
         try:
@@ -765,16 +767,29 @@ class Api:
         with self.lock:
             ids = {self.pending_paths[p] for p in need if p in self.pending_paths}
             new = [p for p in need if p not in self.pending_paths]
-            if new:
+            # GitHub 로 받는 미리보기는 작게 나눈다: 아주 큰 파일은 미리보기로 받지 않고, 작업 하나는 8MB 까지.
+            # (예전에는 메뉴 아이콘 전부 + 폴더 파일 전부를 한 작업으로 보내, TV 가 그 작업에서 막히면 뒤에 보낸 삭제 등이 반영되지 않았다)
+            size = lambda p: int((self.tree.get(p) or {}).get("s") or 0)
+            big = [p for p in new if size(p) > self.PREVIEW_FILE_MAX]
+            if big:
+                echo("미리보기로 받기에는 큰 파일 %d개는 건너뜀 (필요하면 '다운로드'): %s" % (len(big), ", ".join(big[:3])))
+            groups_: list[list[str]] = []
+            for p in (p for p in new if p not in big):
+                if not groups_ or len(groups_[-1]) >= 20 or sum(size(x) for x in groups_[-1]) + size(p) > self.PREVIEW_JOB_MAX:
+                    groups_.append([])
+                groups_[-1].append(p)
+            for g in groups_:
                 job = Job()
-                for p in new:
+                for p in g:
                     job.op("get", path=p)
                 id_ = self.relay().submit(job)
-                self.preview_jobs[id_] = new
-                for p in new:
+                self.preview_jobs[id_] = g
+                for p in g:
                     self.pending_paths[p] = id_
                 ids.add(id_)
-                echo("미리보기용으로 TV 에서 %d개 받는 중… (%s)" % (len(new), id_))
+                echo("미리보기용으로 TV 에서 %d개 받는 중… (%s)" % (len(g), id_))
+            if not ids:
+                return {"ready": True}
         return {"ids": sorted(ids), "count": len(need)}
 
     def put_stage(self, data: bytes) -> dict[str, Any]:
