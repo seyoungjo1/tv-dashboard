@@ -20,7 +20,9 @@ from .config import RelayConfig
 from .crypto import Box, aad
 from .github import API, GitHub
 
-CHUNK = 8 * 1024 * 1024
+# 조각 하나 = GitHub 요청 하나. GitHub 은 요청 하나가 1분 남짓 넘게 걸리면 거절한다(시험: 초당 40KB 로 2MB 51초 OK · 4MB 100초 거절).
+# TV 회선이 느려 8MB 조각은 TV 가 받는 데 3분 넘게 걸렸다 → 1MB (TV 속도로 25초 안팎)
+CHUNK = 1 * 1024 * 1024
 
 
 def new_id() -> str:
@@ -60,6 +62,10 @@ class Job:
         return sum(len(c) for c in self.chunks)
 
 
+class Cancelled(Exception):
+    """[업로드 초기화]를 누른 뒤에 끝나려던 보내기 — 우편함에 넣지 않고 그만둔다"""
+
+
 LANES = ("job", "get")                # 업로드·삭제 줄 · 받기 줄(읽기만 — TV 가 파일을 GitHub 에 올리는 느린 일)
 
 
@@ -72,6 +78,18 @@ class Relay:
         self._state: tuple[str, dict[str, Any]] | None = None   # (상태 커밋 sha, 내용) — 같으면 다시 받지 않는다
         self._res: tuple[float, set[str]] | None = None          # (확인 시각, 결과가 올라온 작업 id) — finished()
         self._res_lock = threading.Lock()
+        # [업로드 초기화] 표시 파일 (out/tv/<tv>/reset-at). 이 시각 전에 시작한 보내기는 조각마다 확인해 그만둔다
+        # — 자동 업로드 bat 처럼 따로 도는 프로그램이 큰 파일을 올리는 도중에 초기화해도, 끝난 뒤 우편함에 다시 생기지 않게
+        from .config import ROOT, tv_dir
+        self.reset_marker: Path | None = tv_dir(ROOT, cfg.tv) / "reset-at"
+
+    def _check_reset(self, started: float) -> None:
+        m = self.reset_marker
+        try:
+            if m is not None and m.stat().st_mtime >= started:
+                raise Cancelled("업로드 초기화로 취소됨")
+        except FileNotFoundError:
+            pass
 
     def _branch(self, kind: str, id_: str = "") -> str:
         return "relay/%s/%s" % (self.tv, kind) + ("/" + id_ if id_ else "")
@@ -82,16 +100,19 @@ class Relay:
         if lane not in LANES:
             raise ValueError("알 수 없는 줄: %s" % lane)
         id_ = new_id()
-        files: dict[str, bytes] = {}
+        started = time.time()
+        blobs: dict[str, str] = {}
         total = len(job.chunks)
         for i, part in enumerate(job.chunks):
+            self._check_reset(started)
             name = "d%d" % i
-            files[name] = self.box.seal(part, aad(self.tv, "job", id_, name))
+            blobs[name] = self.gh.create_blob(self.box.seal(part, aad(self.tv, "job", id_, name)))   # 조각마다 바로 올린다
             if progress:
                 progress(i + 1, total)
         manifest = {"v": 1, "id": id_, "created": int(time.time() * 1000), "ops": job.ops}
-        files["m"] = self.box.seal(json.dumps(manifest, ensure_ascii=False).encode("utf-8"), aad(self.tv, "job", id_, "m"))
-        sha = self.gh.create_orphan_commit(files, "job")
+        blobs["m"] = self.gh.create_blob(self.box.seal(json.dumps(manifest, ensure_ascii=False).encode("utf-8"), aad(self.tv, "job", id_, "m")))
+        sha = self.gh.create_orphan_commit_of_blobs(blobs, "job")
+        self._check_reset(started)
         self.gh.create_branch(self._branch(lane, id_), sha)
         return id_
 

@@ -261,7 +261,7 @@ class SyncTest(unittest.TestCase):
             self.assertIn("바뀐 파일이 없습니다", out[-1])
             (src / "data.json").write_bytes(b'{"v":2}')
             rc, out = sync()
-            self.assertEqual([x for x in out if "올림" in x], ["  올림: data.json"])
+            self.assertEqual([x.split(" (")[0] for x in out if "올림" in x], ["  올림: data.json"])
             self.assertEqual(store["원가/data.json"], b'{"v":2}')
         finally:
             fake.close()

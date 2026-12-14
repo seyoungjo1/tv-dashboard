@@ -37,6 +37,15 @@ class JobGuard(private val load: () -> String?, private val save: (String) -> Un
         save(all.toString())
     }
 
+    /** 이번 시작은 세지 않는다 — GitHub · 인터넷 문제로 실패한 것은 작업 탓이 아니므로 건너뛰지 않고 될 때까지 다시 한다 */
+    @Synchronized
+    fun undo(id: String, error: Throwable) {
+        val all = read()
+        val e = all.optJSONObject(id) ?: return
+        all.put(id, e.put("n", maxOf(0, e.optInt("n") - 1)).put("e", (error.message ?: error.javaClass.simpleName).take(300)))
+        save(all.toString())
+    }
+
     @Synchronized
     fun done(id: String) {
         val all = read()

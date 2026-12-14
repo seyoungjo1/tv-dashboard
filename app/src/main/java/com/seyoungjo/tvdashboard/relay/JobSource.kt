@@ -19,7 +19,7 @@ interface JobSource {
     val tv: String
     fun open(job: RelayClient.Job): Pair<JSONObject, Map<String, String>>
     fun readChunks(job: RelayClient.Job, files: Map<String, String>, names: JSONArray, out: OutputStream): Pair<Long, String>
-    fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>> = emptyList(), key: RelayCrypto? = null)
+    fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>> = emptyList(), key: RelayCrypto? = null, alive: () -> Boolean = { true })
     fun deleteJob(job: RelayClient.Job)
 }
 
@@ -54,7 +54,7 @@ class LocalJobSource(override val tv: String, private val crypto: RelayCrypto, v
         return total to md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    override fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>>, key: RelayCrypto?) {
+    override fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>>, key: RelayCrypto?, alive: () -> Boolean) {
         val c = key ?: crypto
         var n = 0
         for ((entry, file) in attachments) {

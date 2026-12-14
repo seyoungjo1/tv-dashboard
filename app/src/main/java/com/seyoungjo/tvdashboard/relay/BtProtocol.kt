@@ -21,7 +21,7 @@ import java.io.OutputStream
  */
 object BtProtocol {
     val MAGIC = "TVBT1".toByteArray(Charsets.US_ASCII)
-    const val MAX_RECORD = RelayClient.CHUNK + 64            // 암호화 봉투(28바이트)까지
+    const val MAX_RECORD = 8 * 1024 * 1024 + 64             // 조각 최대 8MB(예전 PC 포함) + 암호화 봉투(28바이트)까지
     const val MAX_RECORDS = 4000
     val NAME = Regex("^(h|m|e|d\\d{1,4})$")
 

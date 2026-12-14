@@ -1613,6 +1613,13 @@ class Api:
         errors: dict[str, str] = {}
         ids: list[str] = []
         for tv in tvs:
+            # 초기화 시각 표시 — 지금 올리는 중인 보내기(자동 업로드 bat 포함)는 다음 조각에서 그만두고 우편함에 넣지 않는다
+            try:
+                mk = config.tv_dir(self.root, tv) / "reset-at"
+                mk.parent.mkdir(parents=True, exist_ok=True)
+                mk.write_text(str(time.time()), encoding="utf-8")
+            except OSError:
+                pass
             try:
                 if cfg.bt_only:
                     gone = outbox.ids(self.root, tv)
@@ -1620,9 +1627,16 @@ class Api:
                         outbox.cancel(self.root, tv, qid)
                 else:
                     r = self.relay() if tv == cfg.tv else Relay(cfg.with_tv(tv))
+                    t0 = int(time.time() * 1000)
                     gone = r.pending(lanes=LANES)                    # 받기 줄(get)도
                     for id_ in gone:
                         r.cancel(id_)
+                    # 표시를 쓰기 직전에 마지막 확인을 지나 막 우편함에 들어온 것 (작업 id 가 초기화 전 시각인 것만)
+                    time.sleep(1.5)
+                    late = [i for i in r.pending(lanes=LANES) if i not in gone and int(str(i).split("-")[0] or 0) < t0]
+                    for id_ in late:
+                        r.cancel(id_)
+                    gone = list(gone) + late
                 counts[tv] = len(gone)
                 if tv == cfg.tv:
                     ids = [str(i) for i in gone]
@@ -1861,6 +1875,16 @@ class Api:
         return 404, {"error": "없는 주소: %s %s" % (method, path)}
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """브라우저가 먼저 연결을 끊은 경우(WinError 10053 등)는 검은 창에 긴 오류를 찍지 않는다"""
+
+    def handle_error(self, request, client_address):  # type: ignore[override]
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_handler(api: Api):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -1892,7 +1916,10 @@ def make_handler(api: Api):
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass        # 브라우저가 먼저 닫음(새로고침·창 닫기) — 할 일 없음, 검은 창에 오류를 찍지 않는다
 
         def _handle(self, method: str) -> None:
             u = urlsplit(self.path)
@@ -2023,7 +2050,7 @@ def serve(root: Path, port: int = 8790, open_browser: bool = True) -> int:
     srv = None
     for p in [port] + list(range(port + 1, port + 20)):
         try:
-            srv = ThreadingHTTPServer(("127.0.0.1", p), make_handler(api))
+            srv = _QuietServer(("127.0.0.1", p), make_handler(api))
             port = p
             break
         except OSError:

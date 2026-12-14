@@ -18,39 +18,41 @@ class GitHubApi(
 ) {
     class ApiError(val code: Int, message: String) : Exception(message)
 
+    companion object {
+        init { System.setProperty("http.keepAlive", "false") }   // 연결 재사용 끄기 (요청마다 새 연결)
+    }
+
     class Resp(val code: Int, val body: ByteArray, val etag: String?)
 
     /**
-     * 요청. 읽기(GET)와 blob 올리기(내용 주소라 다시 보내도 같은 결과)는 연결이 끊기면(unexpected end of stream ·
-     * 시간 초과 등 IOException) 잠깐 쉬고 다시 시도한다 — TV 와이파이가 잠깐 흔들려 파일 하나가 '실패'로 남지 않게
+     * 요청. 다시 보내도 결과가 같은 요청(읽기 GET · blob/tree/commit 만들기 — 내용으로 이름이 정해진다)은
+     * 연결이 끊기거나(IOException) GitHub 이 잠깐 거절하면(400 · 429 · 5xx) 1·2·4초 쉬고 그 요청만 다시 보낸다.
+     * 예전에는 한 번 거절되면 작업 전체를 다음 확인(10초+) 때 처음부터 다시 해, 업로드 하나가 몇 분씩 걸렸다.
      */
     fun request(method: String, path: String, body: JSONObject? = null, raw: Boolean = false, etag: String? = null): Resp {
-        val retry = method == "GET" || path == "git/blobs"
-        var wait = 1500L
-        var last: java.io.IOException? = null
-        for (attempt in 1..(if (retry) 4 else 1)) {
+        val retry = method == "GET" || path == "git/blobs" || path == "git/trees" || path == "git/commits"
+        val tries = if (retry) 4 else 1
+        var wait = 1000L
+        for (attempt in 1..tries) {
             try {
                 return once(method, path, body, raw, etag)
             } catch (e: ApiError) {
-                // GitHub 쪽 일시 오류(5xx)는 읽기·blob 만 잠깐 쉬고 다시
-                if (!retry || e.code < 500 || attempt == 4) throw e
-                try { Thread.sleep(wait) } catch (_: InterruptedException) { throw e }
-                wait *= 2
+                if (attempt == tries || !(e.code == 400 || e.code == 429 || e.code >= 500)) throw e
             } catch (e: java.io.IOException) {
-                last = e
-                if (attempt == 4 || !retry) throw e
-                try { Thread.sleep(wait) } catch (_: InterruptedException) { throw e }
-                wait *= 2
+                if (attempt == tries) throw e
             }
+            try { Thread.sleep(wait) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            wait *= 2
         }
-        throw last!!
+        return once(method, path, body, raw, etag)
     }
 
     private fun once(method: String, path: String, body: JSONObject?, raw: Boolean, etag: String?): Resp {
         val c = URL("$base/repos/$repo/$path").openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = 15_000
-        c.readTimeout = 60_000
+        c.readTimeout = 30_000
+        c.setRequestProperty("Connection", "close")       // 연결을 다시 쓰지 않는다 (끊긴 연결 재사용 → 400 · 멈춤 방지)
         c.setRequestProperty("Authorization", "Bearer $token")
         c.setRequestProperty("Accept", if (raw) "application/vnd.github.raw+json" else "application/vnd.github+json")
         c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -69,7 +71,11 @@ class GitHubApi(
             val out = ByteArrayOutputStream()
             stream?.use { it.copyTo(out) }
             if (code >= 400 && code != 404 && code != 409 && code != 422) {
-                val msg = try { JSONObject(out.toString("UTF-8")).optString("message") } catch (e: Exception) { "" }
+                val text = out.toString("UTF-8")
+                val msg = try { JSONObject(text).optString("message") } catch (e: Exception) {
+                    // JSON 이 아닌 응답(중간 장비 · GitHub 앞단) — 무엇이 막았는지 알 수 있게 앞부분만
+                    text.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(80)
+                }
                 throw ApiError(code, when (code) {
                     401 -> "GitHub 토큰이 유효하지 않습니다 (401)."
                     403 -> "GitHub 권한이 없거나 호출 한도를 넘었습니다 (403). $msg"
@@ -146,19 +152,36 @@ class GitHubApi(
         return json(expect(request("POST", "git/commits", commit), 201)).getString("sha")
     }
 
+    /** 브랜치 만들기·지우기처럼 다시 해도 되는 일: GitHub 이 잠깐 거절(400 · 429 · 5xx)하거나 연결이 끊기면 1·2초 쉬고 다시 */
+    private fun <T> again(block: () -> T): T {
+        var wait = 1000L
+        repeat(2) {
+            try {
+                return block()
+            } catch (e: ApiError) {
+                if (!(e.code == 400 || e.code == 429 || e.code >= 500)) throw e
+            } catch (e: java.io.IOException) {
+            }
+            try { Thread.sleep(wait) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            wait *= 2
+        }
+        return block()
+    }
+
     fun createBranch(branch: String, sha: String) {
         expect(request("POST", "git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha)), 201)
     }
 
     fun deleteBranch(branch: String) {
-        expect(request("DELETE", "git/refs/heads/$branch"), 204, 404, 422)
+        again { expect(request("DELETE", "git/refs/heads/$branch"), 204, 404, 422) }
     }
 
     /** 브랜치를 새 커밋으로 (있으면 지우고 다시 만든다 — PATCH 없이 이식성 확보) */
-    fun replaceBranch(branch: String, sha: String) {
+    fun replaceBranch(branch: String, sha: String) = again {
         val r = request("POST", "git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha))
-        if (r.code == 201) return
-        deleteBranch(branch)
-        createBranch(branch, sha)
+        if (r.code != 201) {
+            deleteBranch(branch)
+            createBranch(branch, sha)
+        }
     }
 }

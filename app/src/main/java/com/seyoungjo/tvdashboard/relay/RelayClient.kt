@@ -35,6 +35,12 @@ class RelayClient(
 
     private fun cryptoOf(job: Job) = job.key ?: crypto
 
+    /** PC 가 [업로드 초기화]·취소로 지운 작업인가 — 지웠으면 TV 도 바로 그만둔다 (예전에는 목록을 한 번 받으면 끝까지 처리했다) */
+    fun alive(job: Job): Boolean = api.refSha(job.branch) != null
+
+    /** 지워진(취소된) 작업 — 결과도 남기지 않고 그만둔다 */
+    class Cancelled(id: String) : Exception("PC 에서 취소된 작업 $id")
+
     /** 목록 캐시(ETag)를 버린다 — 실패한 작업을 다음 주기에 다시 보게 */
     fun forgetLists() { jobsEtag = null; upsEtag = null; getsEtag = null }
 
@@ -86,6 +92,7 @@ class RelayClient(
         val md = MessageDigest.getInstance("SHA-256")
         var total = 0L
         for (i in 0 until names.length()) {
+            if (i > 0 && !alive(job)) throw Cancelled(job.id)       // 조각마다: PC 가 취소했으면 남은 조각은 받지 않는다
             val name = names.getString(i)
             val sha = files[name] ?: throw SecurityException("작업에 조각 $name 이 없습니다.")
             val plain = cryptoOf(job).open(api.blob(sha), RelayCrypto.aad(tv, job.kind, job.id, name))
@@ -99,7 +106,7 @@ class RelayClient(
     override fun deleteJob(job: Job) { api.deleteBranch(job.branch) }
 
     /** 결과 올리기. attachments: 결과에 붙일 파일(내려받기 요청) — 조각 이름은 결과 JSON 의 chunks 에 들어간다 */
-    override fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>>, key: RelayCrypto?) {
+    override fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>>, key: RelayCrypto?, alive: () -> Boolean) {
         val crypto = key ?: this.crypto
         // 조각마다 바로 blob 으로 올리고 이름 → SHA 만 기억한다 (예전처럼 모든 조각을 메모리에 모아 두면 큰 파일에서 메모리 부족)
         val blobs = LinkedHashMap<String, String>()
@@ -114,6 +121,7 @@ class RelayClient(
                     if (len <= 0) break
                     val plain = if (len == buf.size) buf else buf.copyOf(len)
                     md.update(plain, 0, len)
+                    if (n > 0 && !alive()) throw Cancelled(id)           // 조각마다: PC 가 취소했으면 남은 조각은 올리지 않는다
                     val name = "d${n++}"
                     blobs[name] = api.createBlob(crypto.seal(plain, RelayCrypto.aad(tv, "res", id, name)))
                     names.put(name)
@@ -147,7 +155,10 @@ class RelayClient(
     }
 
     companion object {
-        const val CHUNK = 8 * 1024 * 1024
+        // TV 가 올리는 조각 하나 = GitHub 요청 하나. GitHub 은 요청 하나가 1분 남짓 넘으면 거절한다
+        // (시험: 초당 40KB 로 2MB 51초 OK · 4MB 100초 거절). TV 회선(초당 약 40KB)에서 8MB 는 3분 넘게 걸려 400 으로 거절됐다
+        // → 512KB (TV 속도로 15초 안팎). PC 가 보내는 조각 크기는 PC 가 정한다(조각 이름 목록으로 받으므로 크기와 상관없음).
+        const val CHUNK = 512 * 1024
         val ID = Regex("""^\d{13}-[0-9a-f]{6,32}$""")
 
         private fun readFully(input: java.io.InputStream, buf: ByteArray): Int {

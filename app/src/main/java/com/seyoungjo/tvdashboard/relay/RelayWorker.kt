@@ -84,6 +84,7 @@ object RelayWorker {
                     for (job in c.pendingGets()) {
                         getStatus = "받기 작업 처리 중 (${job.id})"
                         try {
+                            if (!c.alive(job)) continue                // PC 가 이미 취소한 받기
                             process(ctx, c, ops, job, readOnly = true)
                         } catch (e: java.io.IOException) {
                             throw e
@@ -207,6 +208,8 @@ object RelayWorker {
         for ((i, job) in jobs.withIndex()) {
             status = "작업 처리 중 (${i + 1}/${jobs.size})"
             try {
+                // 목록을 받은 뒤 PC 가 지웠으면(초기화·취소) 손대지 않는다 — 앞 작업이 오래 걸렸으면 그사이 지워졌을 수 있다
+                if (i > 0 && !c.alive(job)) continue
                 process(ctx, c, ops, job)
                 lastJobAt = System.currentTimeMillis()
             } catch (e: java.io.IOException) {
@@ -392,8 +395,12 @@ object RelayWorker {
         try {
             processOnce(ctx, c, ops, job, readOnly)
             guard.done(job.id)
+        } catch (e: RelayClient.Cancelled) {
+            Log.i(TAG, "job ${job.id} cancelled by PC")              // PC 가 지운 작업: 결과 없이 그만두고 다음으로
+            guard.done(job.id)
         } catch (e: Throwable) {
-            guard.failed(job.id, e)
+            // GitHub 거절 · 인터넷 끊김은 작업 탓이 아니다 → 횟수에 넣지 않고(건너뛰어 버리지 않고) 다음 확인 때 다시
+            if (e is GitHubApi.ApiError || e is java.io.IOException) guard.undo(job.id, e) else guard.failed(job.id, e)
             throw e
         }
     }
@@ -443,7 +450,7 @@ object RelayWorker {
         val result = JSONObject().put("v", 1).put("id", job.id).put("ok", allOk).put("results", results)
             .put("time", System.currentTimeMillis())
         try {
-            c.writeResult(job.id, result, attachments)
+            c.writeResult(job.id, result, attachments, alive = { (c as? RelayClient)?.alive(job) ?: true })
         } finally {
             attachments.forEach { it.second.takeIf { f -> f.name.startsWith("get-") }?.delete() }
         }

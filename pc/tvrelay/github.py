@@ -106,7 +106,10 @@ class GitHub:
         return self._json("POST", "git/blobs", {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})["sha"]
 
     def create_orphan_commit(self, files: dict[str, bytes], message: str) -> str:
-        tree = [{"path": n, "mode": "100644", "type": "blob", "sha": self.create_blob(d)} for n, d in files.items()]
+        return self.create_orphan_commit_of_blobs({n: self.create_blob(d) for n, d in files.items()}, message)
+
+    def create_orphan_commit_of_blobs(self, blobs: dict[str, str], message: str) -> str:
+        tree = [{"path": n, "mode": "100644", "type": "blob", "sha": sha} for n, sha in blobs.items()]
         tsha = self._json("POST", "git/trees", {"tree": tree})["sha"]
         return self._json("POST", "git/commits", {"message": message, "tree": tsha, "parents": []})["sha"]
 

@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import backup, versions
-from .relay import Job, Relay
+from .relay import Cancelled, Job, Relay
+
+# 한 번 실행에 보낼 수 있는 최대 크기 — 실수로 큰 파일(수백 MB)을 넣으면 TV 가 몇 시간 그것만 받느라 다른 업로드가 멈춘다.
+# 넘으면 아무것도 보내지 않고 알린다 (큰 파일은 PC 프로그램 화면에서 직접 올린다)
+RUN_MAX = 100 * 1024 * 1024
 
 # 올리지 않는 파일
 SKIP_EXT = {".bat", ".cmd", ".lnk", ".tmp", ".crdownload", ".part"}
@@ -109,7 +113,7 @@ def run(root: Path, relay: Relay, src: Path, folder: str, wait: int = 180, force
     if st and not st.get("online"):
         echo("  (TV 가 지금 오프라인입니다 — 켜지면 반영됩니다)")
     vers = versions.load(root, relay.tv)
-    job, sent, same, blobs = Job(), [], 0, []
+    todo, same = [], 0
     from . import video
     for rel, f in files:
         data = f.read_bytes()
@@ -122,31 +126,46 @@ def run(root: Path, relay: Relay, src: Path, folder: str, wait: int = 180, force
             if not force and versions.unchanged(tree, path, data, vers):
                 same += 1
                 continue
-        job.put(path, data, True)
-        versions.remember(vers, path, data)
-        sent.append(rel)
-        blobs.append((path, data))
-    if not sent:
+        todo.append((rel, path, data))
+    if not todo:
         echo("바뀐 파일이 없습니다 (%d개 모두 TV 와 같음)" % same)
         return 0
-    for rel in sent:
-        echo("  올림: %s" % rel)
-    id_ = relay.submit(job)
-    versions.save(root, vers, relay.tv)
-    for path, data in blobs:                       # 백업(tv-backup)에도 — 새 TV 연결 때 그대로 올림
-        backup.record_put(root, relay.tv, path, data)
-    echo("보냄: %d개 (%.1f MB), 그대로 %d개 — 작업 %s" % (len(sent), job.size / 1048576, same, id_))
-    if wait <= 0:
-        return 0
-    res = relay.wait(id_, timeout=wait, echo=echo)
-    if res is None:
-        echo("TV 응답이 없습니다 — 작업은 TV 가 켜지면 처리됩니다")
-        return 3
-    bad = [x for x in res.get("results", []) if not x.get("ok")]
-    for x in bad:
-        echo("  실패: %s %s" % (x.get("path"), x.get("error", "")))
-    echo("완료: TV 에 반영했습니다" if res.get("ok") else "일부 실패")
-    return 0 if res.get("ok") else 1
+    total = sum(len(d) for _, _, d in todo)
+    if total > RUN_MAX:
+        echo("보내지 않았습니다: 바뀐 파일이 %.0f MB 로 너무 큽니다 (한 번에 %d MB 까지)." % (total / 1048576, RUN_MAX // 1048576))
+        for rel, _, d in sorted(todo, key=lambda x: -len(x[2]))[:5]:
+            echo("  %s  %.1f MB" % (rel, len(d) / 1048576))
+        echo("실수로 넣은 파일이면 이 폴더에서 빼 주세요. 정말 올릴 파일이면 PC 프로그램 화면에서 직접 올리세요.")
+        return 4
+    # 파일마다 따로 보낸다 — 큰 파일 하나가 끝날 때까지 작은 파일들이 기다리지 않게, 초기화하면 남은 것만 깔끔히 멈추게
+    ids, sent = [], []
+    for rel, path, data in todo:
+        try:
+            id_ = relay.submit(Job().put(path, data, True))
+        except Cancelled:
+            echo("업로드 초기화로 멈췄습니다 — 보낸 것 %d개, 남은 것 %d개는 보내지 않았습니다" % (len(sent), len(todo) - len(sent)))
+            break
+        versions.remember(vers, path, data)
+        versions.save(root, vers, relay.tv)
+        backup.record_put(root, relay.tv, path, data)      # 백업(tv-backup)에도 — 새 TV 연결 때 그대로 올림
+        ids.append(id_)
+        sent.append(rel)
+        echo("  올림: %s (%.1f MB) — 작업 %s" % (rel, len(data) / 1048576, id_))
+    echo("보냄: %d개 (%.1f MB), 그대로 %d개" % (len(sent), sum(len(d) for r, _, d in todo if r in sent) / 1048576, same))
+    if wait <= 0 or not ids:
+        return 0 if len(sent) == len(todo) else 5
+    deadline = time.time() + wait
+    ok = True
+    for id_ in ids:
+        res = relay.wait(id_, timeout=max(1, int(deadline - time.time())), echo=echo)
+        if res is None:
+            echo("TV 응답이 없습니다 — 남은 작업은 TV 가 켜지면 처리됩니다")
+            return 3
+        for x in [x for x in res.get("results", []) if not x.get("ok")]:
+            echo("  실패: %s %s" % (x.get("path"), x.get("error", "")))
+        ok = ok and bool(res.get("ok"))
+    echo("완료: TV 에 반영했습니다" if ok else "일부 실패")
+    return 0 if ok and len(sent) == len(todo) else 1
 
 
 def main_sync(root: Path, relay: Relay, src: str, to: str, to_hex: str, wait: int, force: bool) -> int:
