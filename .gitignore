@@ -19,3 +19,4 @@ __pycache__/
 firebase/*.log
 pc/firebase-debug.log
 firebase-debug.log
+pc/*-debug.log

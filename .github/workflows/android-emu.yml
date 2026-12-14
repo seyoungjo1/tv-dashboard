@@ -34,7 +34,7 @@ jobs:
             21
             17
       - uses: gradle/actions/setup-gradle@v4
-      - name: 디버그 APK (+ 단위 시험: TV 의 Firebase 코드를 가짜 Firebase 에 붙여)
+      - name: 디버그 APK + 단위 시험 (TV 의 Firebase 코드를 가짜 Firebase 에 붙여)
         run: |
           python3 pc/tests/fake_firebase.py /tmp/fb.url > /tmp/fake-fb.log 2>&1 &
           for i in $(seq 30); do [ -s /tmp/fb.url ] && break; sleep 0.5; done
