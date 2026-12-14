@@ -55,14 +55,23 @@ class PreviewSplitTest(unittest.TestCase):
             api.state()
             self.assertEqual(api.request_preview({"paths": list(store)}), {"ready": True})
             self.assertEqual(gh.matching("relay/tv1/job/"), [])
-            # 화면을 열 때의 자동 미리보기(auto)는 GitHub 로 받지 않는다 — 없는 것만 알려 준다
+            # 화면을 열 때의 자동 미리보기(auto): 바뀐 작은 파일은 받고, 큰 파일은 받지 않고 알려만 준다
             store["c/new.png"] = b"new"
+            store["c/big.json"] = b"z" * (ui.Api.PREVIEW_AUTO_MAX + 1)
             publish_state_h(gh, box, "tv1", store, t=2000)
             api.state()
             ra = api.request_preview({"paths": list(store), "auto": True})
-            self.assertEqual(ra, {"ready": False, "missing": ["c/new.png"], "count": 1})
+            self.assertEqual(ra.get("missing"), ["c/big.json"], (ra, api.tree.get("c/big.json")))
+            self.assertEqual([p for id_ in ra["ids"] for p in api.preview_jobs[id_]], ["c/new.png"])
+            for id_ in ra["ids"]:
+                api.preview_jobs.pop(id_, None)
+            api.pending_paths.clear()
+            for b in gh.matching("relay/tv1/job/"):
+                gh.delete_branch(b[0])
+            api._cache_put("c/new.png", b"new", t=2000)
+            self.assertEqual(api.request_preview({"paths": list(store), "auto": True}), {"ready": False, "missing": ["c/big.json"], "count": 0})
             self.assertEqual(gh.matching("relay/tv1/job/"), [])
-            del store["c/new.png"]
+            del store["c/new.png"], store["c/big.json"]
             # 내용이 바뀐 파일만 다시 묻는다
             store["b/index.html"] = b"<h1>b2</h1>"
             publish_state_h(gh, box, "tv1", store, t=2000)

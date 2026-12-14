@@ -804,11 +804,12 @@ class Api:
             # GitHub 로 받는 미리보기는 작게 나눈다: 아주 큰 파일은 미리보기로 받지 않고, 작업 하나는 8MB 까지.
             # (예전에는 메뉴 아이콘 전부 + 폴더 파일 전부를 한 작업으로 보내, TV 가 그 작업에서 막히면 뒤에 보낸 삭제 등이 반영되지 않았다)
             size = lambda p: int((self.tree.get(p) or {}).get("s") or 0)
-            big = [p for p in new if size(p) > self.PREVIEW_FILE_MAX]
-            if big:
-                echo("미리보기로 받기에는 큰 파일 %d개는 건너뜀 (필요하면 '다운로드'): %s" % (len(big), ", ".join(big[:3])))
+            huge = [p for p in new if size(p) > self.PREVIEW_FILE_MAX]
+            if huge:
+                echo("미리보기로 받기에는 큰 파일 %d개는 건너뜀 (필요하면 '다운로드'): %s" % (len(huge), ", ".join(huge[:3])))
+            big = big + huge
             groups_: list[list[str]] = []
-            for p in (p for p in new if p not in big):
+            for p in (p for p in new if p not in huge):
                 if not groups_ or len(groups_[-1]) >= 20 or sum(size(x) for x in groups_[-1]) + size(p) > self.PREVIEW_JOB_MAX:
                     groups_.append([])
                 groups_[-1].append(p)
