@@ -1,4 +1,4 @@
-name: probe blob size (temporary)
+name: probe slow upload (temporary)
 on:
   push:
     branches: ["claude/gifted-ramanujan-2avgiw"]
@@ -12,16 +12,22 @@ jobs:
       - env: { T: "${{ github.token }}" }
         run: |
           python3 - <<'PY'
-          import os, json, base64, urllib.request, time
+          import os, json, base64, http.client, ssl, time, threading
           T=os.environ["T"]; R="seyoungjo1/tv-dashboard"
-          for mb in (0.5, 2, 4, 6, 7, 8, 8.01):
-              data=os.urandom(int(mb*1024*1024)+32)
-              body=json.dumps({"content":base64.b64encode(data).decode(),"encoding":"base64"}).encode()
-              req=urllib.request.Request(f"https://api.github.com/repos/{R}/git/blobs",data=body,method="POST",
-                  headers={"Authorization":"Bearer "+T,"Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"tv-dashboard-relay","X-GitHub-Api-Version":"2022-11-28"})
-              t=time.time()
+          def post(raw_kb, kbps, tag):
+              body=json.dumps({"content":base64.b64encode(os.urandom(raw_kb*1024)).decode(),"encoding":"base64"}).encode()
+              c=http.client.HTTPSConnection("api.github.com",timeout=600,context=ssl.create_default_context())
+              c.putrequest("POST",f"/repos/{R}/git/blobs")
+              for k,v in {"Authorization":"Bearer "+T,"Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"tv-dashboard-relay","Content-Length":str(len(body))}.items(): c.putheader(k,v)
+              c.endheaders(); t=time.time(); step=max(1,kbps*1024//10); sent=0; err=""
               try:
-                  r=urllib.request.urlopen(req,timeout=120); print(mb,"MB raw,",len(body)//1048576,"MB body ->",r.status,round(time.time()-t,1),"s")
-              except urllib.error.HTTPError as e:
-                  print(mb,"MB raw,",len(body)//1048576,"MB body ->",e.code,repr(e.read()[:200]),round(time.time()-t,1),"s")
+                  for i in range(0,len(body),step):
+                      c.send(body[i:i+step]); sent+=len(body[i:i+step]); time.sleep(0.1)
+              except Exception as e: err=repr(e)
+              try:
+                  r=c.getresponse(); out=r.read()[:160]; code=r.status
+              except Exception as e: code="EXC"; out=repr(e)
+              print(f"{tag}: body {len(body)//1024}KB at {kbps}KB/s sent {sent//1024}KB in {time.time()-t:.0f}s -> {code} {out!r} {err}", flush=True)
+          ts=[threading.Thread(target=post,args=a) for a in [(300,40,"A 0.3MB"),(1500,40,"B 1.5MB"),(3000,40,"C 3MB"),(6000,40,"D 6MB"),(1500,10,"E 1.5MB slow")]]
+          [t.start() for t in ts]; [t.join() for t in ts]
           PY
