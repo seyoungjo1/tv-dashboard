@@ -27,7 +27,7 @@ jobs:
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
       - name: 디버그 APK
-        run: ./gradlew -q assembleDirectDebug -PappVersion=$(cat pc/tvrelay/VERSION | sed 's/_p.*//')
+        run: ./gradlew -q testDirectDebugUnitTest assembleDirectDebug -PappVersion=$(cat pc/tvrelay/VERSION | sed 's/_p.*//')
       - name: 시험 자료 만들기 (동영상 · 설정.json · 공지)
         run: |
           set -x

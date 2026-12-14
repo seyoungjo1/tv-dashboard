@@ -124,10 +124,14 @@ class GitHubApi(
     }
 
     /** 이름 → 내용 으로 부모 없는 커밋을 만든다 */
-    fun createOrphanCommit(files: Map<String, ByteArray>, message: String): String {
+    fun createOrphanCommit(files: Map<String, ByteArray>, message: String): String =
+        createOrphanCommitOfBlobs(files.mapValues { createBlob(it.value) }, message)
+
+    /** 이름 → 이미 올린 blob SHA 로 부모 없는 커밋을 만든다 */
+    fun createOrphanCommitOfBlobs(blobs: Map<String, String>, message: String): String {
         val tree = JSONArray()
-        for ((name, data) in files) {
-            tree.put(JSONObject().put("path", name).put("mode", "100644").put("type", "blob").put("sha", createBlob(data)))
+        for ((name, sha) in blobs) {
+            tree.put(JSONObject().put("path", name).put("mode", "100644").put("type", "blob").put("sha", sha))
         }
         val treeSha = json(expect(request("POST", "git/trees", JSONObject().put("tree", tree)), 201)).getString("sha")
         val commit = JSONObject().put("message", message).put("tree", treeSha).put("parents", JSONArray())

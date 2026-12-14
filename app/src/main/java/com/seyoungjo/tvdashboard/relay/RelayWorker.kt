@@ -109,10 +109,21 @@ object RelayWorker {
     private fun cycle(ctx: Context) {
         val c = clientFor()
         val ops = FileOps(ctx)
-        for (job in c.pendingJobs()) process(ctx, c, ops, job)
-        for (up in c.pendingUploads()) processUpload(ctx, c, ops, up)
+        // 작업 하나가 실패해도 파일 목록(상태)은 올린다 — 예전에는 여기서 멈춰 PC 에는 TV 가 꺼진 것처럼 보였다
+        var err: Throwable? = null
+        try {
+            for (job in c.pendingJobs()) process(ctx, c, ops, job)
+            for (up in c.pendingUploads()) processUpload(ctx, c, ops, up)
+        } catch (e: Throwable) {
+            err = e
+        }
         val now = System.currentTimeMillis()
-        if (stateDirty || now - lastStateAt > HEARTBEAT_MS) publishState(ctx, c, ops)
+        try {
+            if (stateDirty || now - lastStateAt > HEARTBEAT_MS) publishState(ctx, c, ops)
+        } catch (e: Throwable) {
+            if (err == null) throw e
+        }
+        err?.let { throw it }
         if (now - lastCleanup > CLEANUP_MS) {
             lastCleanup = now
             c.cleanup(RESULT_MAX_AGE_MS)
@@ -241,7 +252,35 @@ object RelayWorker {
         Log.i(TAG, "upload ${job.id} via ${grant.folder} ok=$allOk")
     }
 
+    /**
+     * 작업 하나 처리. 시작 횟수를 먼저 적고(JobGuard), 여러 번 시작해도 끝내지 못한 작업은 실패 결과를 남기고 지운다
+     * → 맨 앞 작업 하나 때문에 뒤에 보낸 작업(삭제 등)이 전부 멈추지 않는다.
+     */
     fun process(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job) {
+        val guard = JobGuard.of(ctx)
+        val tries = guard.begin(job.id)
+        if (guard.exhausted(tries)) {
+            val why = guard.lastError(job.id).ifEmpty { "처리 중 앱이 멈춤" }
+            Log.w(TAG, "skip job ${job.id} after ${tries - 1} tries: $why")
+            val result = JSONObject().put("v", 1).put("id", job.id).put("ok", false).put("time", System.currentTimeMillis())
+                .put("results", JSONArray().put(JSONObject().put("op", "job").put("path", "").put("ok", false).put("status", 500)
+                    .put("error", "TV 가 이 작업을 ${tries - 1}번 처리하지 못해 건너뛰었습니다 ($why) — 필요하면 다시 보내세요")))
+            c.writeResult(job.id, result)
+            c.deleteJob(job)
+            guard.done(job.id)
+            stateDirty = true
+            return
+        }
+        try {
+            processOnce(ctx, c, ops, job)
+            guard.done(job.id)
+        } catch (e: Throwable) {
+            guard.failed(job.id, e)
+            throw e
+        }
+    }
+
+    private fun processOnce(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job) {
         val (manifest, files) = try {
             c.open(job)
         } catch (e: SecurityException) {
@@ -335,8 +374,14 @@ object RelayWorker {
             "get" -> {
                 val src = ops.file(op.getString("path"))
                 // 보내는 동안 파일이 바뀌어도 섞이지 않도록 복사본에서 보낸다
+                ops.ensureSpace(ctx.cacheDir, src.length())
                 val copy = File(ctx.cacheDir, "get-" + UUID.randomUUID())
-                src.copyTo(copy, overwrite = true)
+                try {
+                    src.copyTo(copy, overwrite = true)
+                } catch (e: java.io.IOException) {      // TV 안에서 읽기 실패 — 인터넷 끊김으로 보고 계속 다시 하지 않게 이 파일만 실패로
+                    copy.delete()
+                    throw FileOps.OpError(500, "파일을 읽지 못했습니다: ${e.message}")
+                }
                 r.put("name", src.name)
                 attachments.add(r to copy)
             }

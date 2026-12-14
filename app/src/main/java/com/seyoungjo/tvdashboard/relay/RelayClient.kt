@@ -84,20 +84,21 @@ class RelayClient(
     /** 결과 올리기. attachments: 결과에 붙일 파일(내려받기 요청) — 조각 이름은 결과 JSON 의 chunks 에 들어간다 */
     override fun writeResult(id: String, result: JSONObject, attachments: List<Pair<JSONObject, File>>, key: RelayCrypto?) {
         val crypto = key ?: this.crypto
-        val files = LinkedHashMap<String, ByteArray>()
+        // 조각마다 바로 blob 으로 올리고 이름 → SHA 만 기억한다 (예전처럼 모든 조각을 메모리에 모아 두면 큰 파일에서 메모리 부족)
+        val blobs = LinkedHashMap<String, String>()
         var n = 0
+        val buf = ByteArray(CHUNK)
         for ((entry, file) in attachments) {
             val names = JSONArray()
             val md = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { input ->
-                val buf = ByteArray(CHUNK)
                 while (true) {
                     val len = readFully(input, buf)
                     if (len <= 0) break
-                    val plain = if (len == buf.size) buf.copyOf() else buf.copyOf(len)
-                    md.update(plain)
+                    val plain = if (len == buf.size) buf else buf.copyOf(len)
+                    md.update(plain, 0, len)
                     val name = "d${n++}"
-                    files[name] = crypto.seal(plain, RelayCrypto.aad(tv, "res", id, name))
+                    blobs[name] = api.createBlob(crypto.seal(plain, RelayCrypto.aad(tv, "res", id, name)))
                     names.put(name)
                     if (len < buf.size) break
                 }
@@ -105,8 +106,8 @@ class RelayClient(
             entry.put("chunks", names).put("size", file.length())
                 .put("sha256", md.digest().joinToString("") { "%02x".format(it) })
         }
-        files["m"] = crypto.seal(result.toString().toByteArray(Charsets.UTF_8), RelayCrypto.aad(tv, "res", id, "m"))
-        val commit = api.createOrphanCommit(files, "res")
+        blobs["m"] = api.createBlob(crypto.seal(result.toString().toByteArray(Charsets.UTF_8), RelayCrypto.aad(tv, "res", id, "m")))
+        val commit = api.createOrphanCommitOfBlobs(blobs, "res")
         api.replaceBranch(prefix("res") + id, commit)
     }
 
