@@ -176,8 +176,9 @@ def main() -> None:
 
     # 4) 직원 업로드 도구 (도구 전용 상자)
     g = grants.new_grant("emu")
-    gop = grants.grant_op(g)
-    res, dt = send(Job().op(gop.pop("op"), **gop))
+    gjob = Job()
+    gjob.ops.append(grants.grant_op(g))                      # grant 작업에는 'name' 이 들어 있어 Job.op(name=…) 로는 못 넣는다
+    res, dt = send(gjob)
     check(bool(res and res.get("ok")), "직원 도구 등록 — %.1f초" % dt)
     gbox = firebase.box_of(g["key"])
     gst = firebase.Fire(g["key"])
