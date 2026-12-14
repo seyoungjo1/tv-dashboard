@@ -85,10 +85,13 @@ class GitHub:
         return json.loads(data.decode("utf-8"))["object"]["sha"]
 
     def matching(self, prefix: str) -> list[tuple[str, str]]:
-        code, data = self.request("GET", "git/matching-refs/heads/" + quote(prefix), ok=(200, 404, 409))
+        # 주소 끝에 '/' 를 붙이지 않는다 — 회사·통신사 프록시 중에는 '/' 로 끝나는 주소를 400 으로 막는 곳이 있다.
+        # 대신 받은 목록에서 prefix 로 시작하는 것만 고른다
+        code, data = self.request("GET", "git/matching-refs/heads/" + quote(prefix.rstrip("/")), ok=(200, 404, 409))
         if code != 200:
             return []
-        return [(r["ref"][len("refs/heads/"):], r["object"]["sha"]) for r in json.loads(data.decode("utf-8"))]
+        out = [(r["ref"][len("refs/heads/"):], r["object"]["sha"]) for r in json.loads(data.decode("utf-8"))]
+        return [o for o in out if o[0].startswith(prefix)]
 
     def commit_files(self, sha: str) -> dict[str, str]:
         tree = self._json("GET", "git/commits/" + sha)["tree"]["sha"]

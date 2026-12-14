@@ -35,6 +35,9 @@ class RelayClient(
 
     private fun cryptoOf(job: Job) = job.key ?: crypto
 
+    /** 목록 캐시(ETag)를 버린다 — 실패한 작업을 다음 주기에 다시 보게 */
+    fun forgetLists() { jobsEtag = null; upsEtag = null; getsEtag = null }
+
     private fun prefix(kind: String) = "relay/$tv/$kind/"
 
     /** 처리할 작업 (오래된 것부터). 지난번과 같으면(304, 호출 한도 차감 없음) 빈 목록 */
@@ -125,9 +128,9 @@ class RelayClient(
         api.replaceBranch(prefix("res") + id, commit)
     }
 
-    fun publishState(state: JSONObject) {
+    fun publishState(state: JSONObject, message: String = "state") {
         val m = crypto.seal(state.toString().toByteArray(Charsets.UTF_8), RelayCrypto.aad(tv, "state", "state", "m"))
-        val commit = api.createOrphanCommit(mapOf("m" to m), "state")
+        val commit = api.createOrphanCommit(mapOf("m" to m), message)
         api.replaceBranch("relay/$tv/state", commit)
     }
 

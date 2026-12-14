@@ -31,6 +31,11 @@ class GitHubApi(
         for (attempt in 1..(if (retry) 4 else 1)) {
             try {
                 return once(method, path, body, raw, etag)
+            } catch (e: ApiError) {
+                // GitHub 쪽 일시 오류(5xx)는 읽기·blob 만 잠깐 쉬고 다시
+                if (!retry || e.code < 500 || attempt == 4) throw e
+                try { Thread.sleep(wait) } catch (_: InterruptedException) { throw e }
+                wait *= 2
             } catch (e: java.io.IOException) {
                 last = e
                 if (attempt == 4 || !retry) throw e
@@ -44,8 +49,8 @@ class GitHubApi(
     private fun once(method: String, path: String, body: JSONObject?, raw: Boolean, etag: String?): Resp {
         val c = URL("$base/repos/$repo/$path").openConnection() as HttpURLConnection
         c.requestMethod = method
-        c.connectTimeout = 20_000
-        c.readTimeout = 120_000
+        c.connectTimeout = 15_000
+        c.readTimeout = 60_000
         c.setRequestProperty("Authorization", "Bearer $token")
         c.setRequestProperty("Accept", if (raw) "application/vnd.github.raw+json" else "application/vnd.github+json")
         c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -69,15 +74,13 @@ class GitHubApi(
                     401 -> "GitHub 토큰이 유효하지 않습니다 (401)."
                     403 -> "GitHub 권한이 없거나 호출 한도를 넘었습니다 (403). $msg"
                     else -> "GitHub 오류 $code $msg"
-                })
+                } + " [$method ${path.split('/').take(2).joinToString("/")}]")
             }
             return Resp(code, out.toByteArray(), c.getHeaderField("ETag"))
-        } catch (e: Exception) {
-            c.disconnect()                                  // 실패한 연결만 버린다
-            throw e
+        } finally {
+            // 요청마다 연결을 끊는다 (1.11.4 에서 연결을 다시 쓰게 했더니, 끊긴 연결을 다시 쓰다 작업이 멈출 수 있어 되돌림)
+            c.disconnect()
         }
-        // 성공하면 끊지 않는다: 응답을 끝까지 읽고 닫았으므로 연결이 재사용된다 (예전에는 API 를 부를 때마다
-        // 새로 연결·TLS 핸드셰이크를 해, 작업 하나에 10번 가까운 호출이 그만큼 느렸다)
     }
 
     private fun json(r: Resp) = JSONObject(r.body.toString(Charsets.UTF_8))
@@ -92,14 +95,16 @@ class GitHubApi(
 
     /** prefix 로 시작하는 브랜치들 (ref 전체 이름 → 커밋 SHA). 바뀐 게 없으면(304) null */
     fun matchingRefs(prefix: String, etag: String?): Pair<List<Pair<String, String>>, String?>? {
-        val r = request("GET", "git/matching-refs/heads/$prefix", etag = etag)
+        // 주소 끝에 '/' 를 붙이지 않는다 — 회사·통신사 프록시 중에는 '/' 로 끝나는 주소를 400 으로 막는 곳이 있다.
+        // 대신 받은 목록에서 prefix 로 시작하는 것만 고른다 (relay/tv/job 이 relay/tv/jobX 까지 고르지 않게)
+        val r = request("GET", "git/matching-refs/heads/${prefix.trimEnd('/')}", etag = etag)
         if (r.code == 304) return null
         if (r.code == 404 || r.code == 409) return emptyList<Pair<String, String>>() to r.etag  // 409 = 빈 레포
         val arr = JSONArray(r.body.toString(Charsets.UTF_8))
         val out = (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             o.getString("ref").removePrefix("refs/heads/") to o.getJSONObject("object").getString("sha")
-        }
+        }.filter { it.first.startsWith(prefix) }
         return out to r.etag
     }
 

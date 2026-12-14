@@ -80,11 +80,19 @@ object RelayWorker {
                     }
                     val c = getClient!!
                     val ops = FileOps(ctx)
+                    var failed = 0
                     for (job in c.pendingGets()) {
                         getStatus = "받기 작업 처리 중 (${job.id})"
-                        process(ctx, c, ops, job, readOnly = true)
+                        try {
+                            process(ctx, c, ops, job, readOnly = true)
+                        } catch (e: java.io.IOException) {
+                            throw e
+                        } catch (e: Throwable) {               // 받기 하나가 실패해도 다음 받기는 계속
+                            failed++; note(e, "받기 ${job.id}")
+                        }
                     }
-                    getStatus = ""
+                    if (failed > 0) c.forgetLists()
+                    getStatus = if (failed > 0) "받기 ${failed}개 실패 — 다시 시도" else ""
                     wait = RelaySettings.intervalSec * 1000L
                 }
             } catch (e: java.io.IOException) {
@@ -157,30 +165,81 @@ object RelayWorker {
         return client!!
     }
 
+    // 마지막 오류 · 마지막으로 작업을 끝낸 시각 — 상태에 실어 PC 화면에 보여 준다 (TV 앞에 가지 않아도 왜 멈췄는지 보이게)
+    @Volatile private var lastError = ""
+    @Volatile private var lastErrorPublic = ""
+    @Volatile private var lastErrorAt = 0L
+    @Volatile private var lastJobAt = 0L
+    @Volatile private var devId = ""
+
+    private fun note(e: Throwable, where: String) {
+        lastError = "$where: ${e.message ?: e.javaClass.simpleName}".take(300)
+        // 공개 레포 커밋 메시지에 남겨도 되는 것만 (GitHub 응답 코드 · 예외 종류 — 파일 이름은 넣지 않는다)
+        lastErrorPublic = (if (e is GitHubApi.ApiError) "${e.code} ${e.message}" else e.javaClass.simpleName).take(160)
+        lastErrorAt = System.currentTimeMillis()
+        Log.w(TAG, lastError, e)
+    }
+
+    private fun device(ctx: Context): String {
+        if (devId.isEmpty()) devId = try {
+            val raw = android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "?"
+            java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).take(3).joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) { "?" }
+        return devId
+    }
+
+    /**
+     * 한 주기: ① 상태(파일 목록·오류)를 먼저 올리고 ② 작업을 **하나씩 따로** 처리한다.
+     * 예전에는 작업 하나가 실패하면 그 주기가 통째로 멈춰 뒤에 보낸 업로드·삭제가 전부 기다렸다.
+     * 이제 실패한 작업은 다음 주기에 다시 시도(3번 넘게 실패하면 실패 결과를 남기고 지움)하고, 뒤의 작업은 그대로 처리한다.
+     * 인터넷이 끊긴 경우(IOException)만 순서를 지키려고 거기서 멈추고 15초 뒤 다시 한다.
+     */
     private fun cycle(ctx: Context) {
         val c = clientFor()
         val ops = FileOps(ctx)
-        // 작업 하나가 실패해도 파일 목록(상태)은 올린다 — 예전에는 여기서 멈춰 PC 에는 TV 가 꺼진 것처럼 보였다
-        var err: Throwable? = null
-        try {
-            for (job in c.pendingJobs()) process(ctx, c, ops, job)
-            for (up in c.pendingUploads()) processUpload(ctx, c, ops, up)
-        } catch (e: Throwable) {
-            err = e
+        device(ctx)
+        if (stateDirty || System.currentTimeMillis() - lastStateAt > HEARTBEAT_MS) {
+            try { publishState(ctx, c, ops) } catch (e: java.io.IOException) { throw e } catch (e: Throwable) { note(e, "상태 올리기") }
         }
+        var failed = 0
+        var netErr: java.io.IOException? = null
+        val jobs = c.pendingJobs()
+        for ((i, job) in jobs.withIndex()) {
+            status = "작업 처리 중 (${i + 1}/${jobs.size})"
+            try {
+                process(ctx, c, ops, job)
+                lastJobAt = System.currentTimeMillis()
+            } catch (e: java.io.IOException) {
+                note(e, "작업 ${job.id}"); failed++; netErr = e; break
+            } catch (e: Throwable) {
+                note(e, "작업 ${job.id}"); failed++
+            }
+        }
+        if (netErr == null) {
+            for (up in c.pendingUploads()) {
+                try {
+                    processUpload(ctx, c, ops, up)
+                } catch (e: java.io.IOException) {
+                    note(e, "직원 업로드 ${up.id}"); failed++; netErr = e; break
+                } catch (e: Throwable) {
+                    note(e, "직원 업로드 ${up.id}"); failed++
+                }
+            }
+        }
+        // 실패한 작업이 있으면 목록 캐시(ETag)를 버린다 — 목록이 그대로면 GitHub 이 304(바뀐 것 없음)를 주어 다시 시도하지 않게 되므로
+        if (failed > 0) c.forgetLists()
         val now = System.currentTimeMillis()
-        try {
-            if (stateDirty || now - lastStateAt > HEARTBEAT_MS) publishState(ctx, c, ops)
-        } catch (e: Throwable) {
-            if (err == null) throw e
+        if (stateDirty || failed > 0) {
+            try { publishState(ctx, c, ops) } catch (e: Throwable) { if (netErr == null) note(e, "상태 올리기") }
         }
-        err?.let { throw it }
+        netErr?.let { throw it }
         if (now - lastCleanup > CLEANUP_MS) {
             lastCleanup = now
-            c.cleanup(RESULT_MAX_AGE_MS)
+            try { c.cleanup(RESULT_MAX_AGE_MS) } catch (e: Throwable) { Log.w(TAG, "cleanup", e) }
         }
         lastSync = now
-        status = "연결됨 (${RelaySettings.repo} · ${RelaySettings.tv})"
+        status = if (failed > 0) "작업 ${failed}개 실패 — 다음 확인 때 다시 시도 ($lastError)"
+            else "연결됨 (${RelaySettings.repo} · ${RelaySettings.tv})"
     }
 
     /** PC 화면이 보는 TV 상태 (GitHub 상태 브랜치 · 블루투스 state 작업 공통) */
@@ -192,6 +251,9 @@ object RelayWorker {
         .put("grants", grantsJson(ops))
         .put("bt", BtServer.json(ctx))
         .put("caps", JSONArray().put("get-lane"))           // PC 에 알림: 받기 작업은 relay/<tv>/get/ 으로 보내면 업로드 줄과 따로 처리한다
+        .put("relay", JSONObject()                          // TV 중계 상태 — PC 화면에 '왜 안 가져가는지' 를 보여 준다
+            .put("error", lastError).put("errorAt", lastErrorAt).put("jobAt", lastJobAt)
+            .put("get", getStatus).put("dev", devId))
 
     private val indexLock = Any()
 
@@ -217,7 +279,10 @@ object RelayWorker {
         val sig = body.toString()
         val now = System.currentTimeMillis()
         if (sig == lastState && now - lastStateAt < HEARTBEAT_MS) return
-        c.publishState(JSONObject(sig).put("v", 1).put("time", now).put("interval", RelaySettings.intervalSec))
+        // 커밋 메시지(공개)에는 버전 · 기기 표시 · 오류 코드만 — 같은 TV 이름을 쓰는 기기가 둘인지, 어디서 막혔는지 레포에서 바로 보이게
+        val msg = "state v${com.seyoungjo.tvdashboard.BuildConfig.VERSION_NAME} dev=$devId" +
+            (if (lastErrorAt > 0 && now - lastErrorAt < 30 * 60_000L) " err=$lastErrorPublic" else "")
+        c.publishState(JSONObject(sig).put("v", 1).put("time", now).put("interval", RelaySettings.intervalSec), msg)
         lastState = sig
         lastStateAt = now
     }
@@ -317,7 +382,8 @@ object RelayWorker {
             val result = JSONObject().put("v", 1).put("id", job.id).put("ok", false).put("time", System.currentTimeMillis())
                 .put("results", JSONArray().put(JSONObject().put("op", "job").put("path", "").put("ok", false).put("status", 500)
                     .put("error", "TV 가 이 작업을 ${tries - 1}번 처리하지 못해 건너뛰었습니다 ($why) — 필요하면 다시 보내세요")))
-            c.writeResult(job.id, result)
+            // 결과 쓰기가 실패해도(그것 때문에 막혔을 수 있다) 작업은 지운다 — 예전에는 여기서 실패하면 영원히 맨 앞에 남았다
+            try { c.writeResult(job.id, result) } catch (e: java.io.IOException) { throw e } catch (e: Throwable) { Log.w(TAG, "skip result failed ${job.id}", e) }
             c.deleteJob(job)
             guard.done(job.id)
             stateDirty = true

@@ -158,6 +158,8 @@
   #verWarn { background:#fff3cd; color:#7a4b00; border-bottom:1px solid #f0d58c; padding:9px 18px; font-size:13px; font-weight:700; line-height:1.5; }
   #verWarn.bad { background:#fde2e1; color:#8a1f1a; border-color:#f3b7b4; }
   #verWarn.hidden { display:none; }
+  #relayWarn { background:#fde2e1; color:#8a1f1a; border-bottom:1px solid #f3b7b4; padding:9px 18px; font-size:13px; font-weight:700; line-height:1.5; }
+  #relayWarn.hidden { display:none; }
   #toast { position:fixed; right:16px; top:64px; max-width:380px; padding:12px 16px; border-radius:10px; background:#1e2125; color:#fff; font-size:13px; font-weight:700; box-shadow:0 6px 20px rgba(0,0,0,.25); z-index:90; }
   #toast.bad { background:var(--danger); }
   #toast { white-space:pre-line; }
@@ -235,6 +237,7 @@
   <button data-tab="conn">연결</button>
 </nav>
 <div id="verWarn" class="hidden"></div>
+<div id="relayWarn" class="hidden"></div>
 
 <!-- 처음 설정 / 연결 -->
 <div id="setupPage" class="page hidden">
@@ -587,6 +590,17 @@
       ? `⚠ TV 앱이 오래됐습니다 — TV 앱 <b>v${esc(tvVer)}</b> · PC 프로그램 <b>v${esc(info.version)}</b>. 화면보호기 설정(쉬는 시간 · 현황판 항목 · 보낸 화면)처럼 새 기능은 TV 에 반영되지 않습니다. ` +
         `<a href="https://github.com/seyoungjo1/tv-dashboard/releases/latest" target="_blank">최신 APK</a> 를 받아 [앱 업데이트] 탭에서 보내거나 TV 에서 설치하세요.`
       : `⚠ PC 프로그램이 TV 앱(v${esc(tvVer)})보다 오래됐습니다 (PC v${esc(info.version)}). 오른쪽 위 [프로그램 업데이트]를 누르세요.`;
+  }
+
+  // ── TV 가 작업을 처리하다 막혔으면 그 이유를 위에 띄운다 (TV 앞에 가지 않아도 보이게 — TV 앱 1.11.5 부터 상태에 실려 옴) ──
+  function relayWarn(r) {
+    const el = $('#relayWarn');
+    const recent = r && r.error && r.errorAt && (Date.now() - r.errorAt < 30 * 60000) && r.errorAt > (r.jobAt || 0);
+    if (!recent) { el.classList.add('hidden'); return; }
+    const t = new Date(r.errorAt).toLocaleTimeString();
+    el.classList.remove('hidden');
+    el.innerHTML = `⚠ TV 가 작업을 처리하다 실패했습니다 (${esc(t)}) — ${esc(r.error)}<br>` +
+      `<span style="font-weight:400">TV 는 다음 확인 때 저절로 다시 시도하고, 3번 넘게 실패한 작업은 실패로 남기고 다음 작업으로 넘어갑니다. 누를 것은 없습니다.</span>`;
   }
 
   // TV 앱을 업데이트하면 경고가 저절로 사라지게: 경고가 떠 있는 동안 1분마다 TV 상태를 다시 보고, 버전이 바뀌었으면 새로 읽는다
@@ -961,6 +975,7 @@
         pill.className = 'pill ' + (state.online ? 'on' : 'off');
         const ago = state.age_sec < 60 ? '방금' : state.age_sec < 3600 ? Math.round(state.age_sec / 60) + '분 전' : Math.round(state.age_sec / 3600) + '시간 전';
         verWarn(state.status?.versionName);
+        relayWarn(state.relay);
         pill.textContent = `📺 ${info?.tv || 'TV'} · ` + (state.via === 'direct' ? '⚡ 직접 연결' : state.via === 'bt' ? '📶 블루투스' : state.online ? `응답 ${ago}` : `꺼진 것 같음 (마지막 응답 ${ago})`) + ` · 앱 v${state.status?.versionName || '?'} · 남은 공간 ${size(state.status?.freeBytes || 0)}` + (state.status?.videoError ? ` · ⚠ 화면보호기 동영상 재생 실패: ${state.status.videoError}` : '');
         pill.title = state.cached ? '저장해 둔 마지막 상태 — TV 확인 중' : state.via === 'direct' ? `Tailscale/같은 망으로 바로 연결 중: ${state.directUrl || ''}` : state.via === 'bt' ? `블루투스로 바로 연결 중: ${state.directUrl || ''}` : '';
       }
