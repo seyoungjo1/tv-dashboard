@@ -179,13 +179,21 @@ def main() -> None:
     t = time.time()
     gid_ = r.submit(Job().op("get", path="emu/fb_big.bin"), lane="get")
     res = None
+    sh("adb logcat -c", check_rc=False)
+    n = 0
     while time.time() - t < 180 and res is None:
-        pr = r.progress().get(gid_)
-        if pr:
-            seen.append(pr)
-        res = r.result(gid_)
-        time.sleep(0.1)
-    check(bool(seen) and seen[-1][1] == len(big), "받기 진행이 보임 (%d번, 마지막 %s)" % (len(seen), seen[-1] if seen else None))
+        pr = r.progress(max_age=0).get(gid_)   # 시험에선 기억 없이 바로 읽는다 (조각 9개가 2초 안에 끝남)
+        if pr and (not seen or seen[-1][1] != pr):
+            seen.append((round(time.time() - t, 2), pr))
+        n += 1
+        if n % 5 == 0:
+            res = r.result(gid_)
+        time.sleep(0.05)
+    print("    진행 기록:", seen[:12])
+    ok = bool(seen) and seen[-1][1][1] == len(big)
+    check(ok, "받기 진행이 보임 (%d번, 마지막 %s)" % (len(seen), seen[-1] if seen else None))
+    if not ok:
+        print(sh("adb logcat -d -s FireStore:* RelayWorker:* RelayClient:*", check_rc=False)[-3000:])
     time.sleep(1.6)
     check(gid_ not in r.progress(), "받기가 끝나면 진행 기록이 지워짐")
 

@@ -219,11 +219,11 @@ class Relay:
             echo("시간 안에 TV 응답이 없습니다 — TV 가 켜져 있고 인터넷·원격 중계 설정이 되어 있는지 확인하세요. (작업은 TV 가 켜지면 처리됩니다)")
         return None
 
-    def progress(self) -> dict[str, tuple[int, int]]:
+    def progress(self, max_age: float = 1.5) -> dict[str, tuple[int, int]]:
         """TV 가 결과를 올리는 중인 진행 (Firebase 만, 없으면 빈 dict)"""
         for st in _stores(self.gh):
             if isinstance(st, firebase.Fire):
-                return st.progress(self.tv)
+                return st.progress(self.tv, max_age)
         return {}
 
     # ── TV 상태 ──
