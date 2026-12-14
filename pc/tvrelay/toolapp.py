@@ -28,7 +28,7 @@ from .config import RelayConfig
 RUNTIME = "tvtool-runtime-win64.zip"
 RUNTIME_URL = "https://github.com/seyoungjo1/tv-dashboard/releases/latest/download/" + RUNTIME
 HERE = Path(__file__).resolve().parent
-TVRELAY_FILES = ("__init__.py", "VERSION", "bt.py", "crypto.py", "relay.py", "config.py", "github.py", "net.py", "tvindex.py")
+TVRELAY_FILES = ("__init__.py", "VERSION", "bt.py", "crypto.py", "relay.py", "config.py", "github.py", "firebase.py", "net.py", "tvindex.py")
 
 README = """{title} 업로드 — 직원용 앱
 

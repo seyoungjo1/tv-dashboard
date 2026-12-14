@@ -155,7 +155,8 @@
   </div>
 </main>
 <script>
-// 엑셀 붙여넣기 해석기 (관리자 PC 프로그램이 static/xlpaste.js 를 구울 때 넣는다)
+// Firebase 중계 (static/fbrelay.js) · 엑셀 붙여넣기 해석기 (static/xlpaste.js) — 관리자 PC 프로그램이 구울 때 넣는다
+/*__FBRELAY__*/
 /*__XLPASTE__*/
 </script>
 <script>
@@ -288,12 +289,13 @@ const CFG = /*__CONFIG__*/null;
   }
 
   // ── 작업 하나 보내고 결과 기다리기: items = [{op:'put', path, data(Uint8Array)} | {op:'get', path}] ──
-  const CHUNK = 8 * 1024 * 1024;
+  const CHUNK = CFG && CFG.fb ? 960 * 1024 : 8 * 1024 * 1024;     // Firebase: 조각 하나 = 문서 하나 (1MB 한도)
   // 보냈지만 TV 가 아직 반영하지 않은 올리기 ('tvtool.<gid>.pend' = {경로: {h, at, id}}) — TV 가 꺼져 있어도 브라우저가 기억한다.
   //  · 같은 내용을 또 보내면(두 번 누름 · 다시 시도) 보내지 않는다
   //  · 엑셀 붙여넣기는 이어서 붙일 때 TV 내용 대신 방금 보낸 내용을 기준으로 계산한다
   const PEND_MAX = 3 * 24 * 3600 * 1000;
   const pendGet = () => { const p = ls.get('pend') || {}; for (const k of Object.keys(p)) if (Date.now() - (p[k].at || 0) > PEND_MAX) delete p[k]; return p; };
+  let fbRelay = null;
   async function job(items, prog, say, onQueued, force) {
     const pend = pendGet(), dups = [];
     for (const it of items) if (it.data) it.sha = await sha256(it.data);
@@ -329,11 +331,16 @@ const CFG = /*__CONFIG__*/null;
       res.dups = dups; res.via = via === 'app' ? (got.__via || 'app') : 'bt';
       return res;
     }
-    for (const [name, data] of sealed) { tree.push({ path: name, mode: '100644', type: 'blob', sha: await blob(data) }); }
-    const t = await gh('POST', 'git/trees', { tree });
-    const c = await gh('POST', 'git/commits', { message: 'up', tree: t.sha, parents: [] });
-    await gh('POST', 'git/refs', { ref: `refs/heads/relay/${CFG.tv}/up/${CFG.gid}/${id}`, sha: c.sha });
-    const pd = pendGet();                          // 여기부터는 GitHub 에 맡겨짐 — TV 가 꺼져 있어도 켜지면 반영
+    const FB = CFG.fb ? (fbRelay || (fbRelay = makeFbRelay(CFG.fb, SECRET.box))) : null;
+    if (FB) {
+      await FB.put(CFG.tv, CFG.gid, id, sealed, (p) => prog(0.9 * p));
+    } else {
+      for (const [name, data] of sealed) { tree.push({ path: name, mode: '100644', type: 'blob', sha: await blob(data) }); }
+      const t = await gh('POST', 'git/trees', { tree });
+      const c = await gh('POST', 'git/commits', { message: 'up', tree: t.sha, parents: [] });
+      await gh('POST', 'git/refs', { ref: `refs/heads/relay/${CFG.tv}/up/${CFG.gid}/${id}`, sha: c.sha });
+    }
+    const pd = pendGet();                          // 여기부터는 우편함에 맡겨짐 — TV 가 꺼져 있어도 켜지면 반영
     for (const o of ops) if (o.op === 'put') pd[o.path] = { h: o.sha256, at: Date.now(), id };
     ls.set('pend', pd);
     if (onQueued) await onQueued();
@@ -342,14 +349,21 @@ const CFG = /*__CONFIG__*/null;
     // 결과 기다리기 (relay/<tv>/res/<id>, 이 도구 키로 암호화)
     const resBranch = `relay/${CFG.tv}/res/${id}`;
     for (let i = 0; i < 80; i++) {
-      await new Promise(r => setTimeout(r, 3000));
-      const ref = await gh('GET', 'git/ref/heads/' + resBranch);
-      if (!ref) continue;
-      const commit = await gh('GET', 'git/commits/' + ref.object.sha);
-      const tr = await gh('GET', 'git/trees/' + commit.tree.sha);
-      const m = tr.tree.find(x => x.path === 'm');
-      const res = JSON.parse(dec.decode(await open(await gh('GET', 'git/blobs/' + m.sha, null, true), aad('res', id, 'm'))));
-      await gh('DELETE', 'git/refs/heads/' + resBranch);
+      await new Promise(r => setTimeout(r, FB ? 2000 : 3000));
+      let mSealed;
+      if (FB) {
+        mSealed = await FB.result(CFG.tv, id);
+        if (!mSealed) continue;
+      } else {
+        const ref = await gh('GET', 'git/ref/heads/' + resBranch);
+        if (!ref) continue;
+        const commit = await gh('GET', 'git/commits/' + ref.object.sha);
+        const tr = await gh('GET', 'git/trees/' + commit.tree.sha);
+        const m = tr.tree.find(x => x.path === 'm');
+        mSealed = await gh('GET', 'git/blobs/' + m.sha, null, true);
+        await gh('DELETE', 'git/refs/heads/' + resBranch);
+      }
+      const res = JSON.parse(dec.decode(await open(mSealed, aad('res', id, 'm'))));
       prog(1);
       const pd2 = pendGet();
       for (const k of Object.keys(pd2)) if (pd2[k].id === id) delete pd2[k];
@@ -358,7 +372,7 @@ const CFG = /*__CONFIG__*/null;
       res.dups = dups;
       return res;
     }
-    const e = new Error('TV 응답이 없습니다. TV 가 꺼져 있거나 인터넷이 끊겼을 수 있습니다.\n보낸 내용은 GitHub 에 암호화되어 맡겨져 있어 TV 가 켜지면 반영됩니다. 다시 보내지 않아도 됩니다.');
+    const e = new Error('TV 응답이 없습니다. TV 가 꺼져 있거나 인터넷이 끊겼을 수 있습니다.\n보낸 내용은 인터넷 우편함에 암호화되어 맡겨져 있어 TV 가 켜지면 반영됩니다. 다시 보내지 않아도 됩니다.');
     e.queued = true;
     throw e;
   }
@@ -416,17 +430,17 @@ const CFG = /*__CONFIG__*/null;
     del(k) { try { localStorage.removeItem(LSP + k); } catch (_) {} },
     names() { const out = []; try { for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i); if (key.startsWith(LSP + 'f.')) out.push(key.slice(LSP.length + 2)); } } catch (_) {} return out; },
   };
-  // ── 보내는 길: 인터넷(GitHub) 또는 블루투스(TV 근처, 크롬·엣지 PC 의 직렬 포트) ──
+  // ── 보내는 길: 인터넷(Firebase · 예전 도구는 GitHub) 또는 블루투스(TV 근처, 크롬·엣지 PC 의 직렬 포트) ──
   // 직원 앱(zip 의 exe 로 연 창): 내장 Python 이 Tailscale → 블루투스 순서로 TV 에 바로 전달한다
   const APP = !!CFG.app && location.hostname === '127.0.0.1' && location.protocol === 'http:';
-  const ghOk = !!(CFG.repo && CFG.api), btOk = !APP && CFG.bt !== false && !!navigator.serial;
+  const ghOk = !!(CFG.fb || (CFG.repo && CFG.api)), btOk = !APP && CFG.bt !== false && !!navigator.serial;
   let via = APP ? (ls.get('via') === 'gh' && ghOk ? 'gh' : 'app') : (ls.get('via') || (ghOk ? 'gh' : 'bt'));
   if (via === 'bt' && !btOk) via = 'gh';
   if (via === 'gh' && !ghOk) via = APP ? 'app' : 'bt';
   let appInfo = null;
   function renderVia() {
     const box = $('#viaBox');
-    const opts = APP ? [['app', 'TV 로 바로 (Tailscale · 블루투스)', true], ['gh', '인터넷 (GitHub)', ghOk]] : [['gh', '인터넷 (GitHub)', ghOk], ['bt', '블루투스 (TV 근처)', btOk]];
+    const opts = APP ? [['app', 'TV 로 바로 (Tailscale · 블루투스)', true], ['gh', '인터넷', ghOk]] : [['gh', '인터넷', ghOk], ['bt', '블루투스 (TV 근처)', btOk]];
     box.classList.toggle('hidden', APP ? false : !(ghOk && CFG.bt !== false));
     $('#via').innerHTML = opts.filter(([k, , ok]) => ok || k !== 'gh' || !APP).map(([k, t, ok]) =>
       `<button type="button" data-v="${k}" class="${via === k ? 'on' : ''}" ${ok ? '' : 'disabled'}>${t}</button>`).join('');

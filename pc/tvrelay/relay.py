@@ -1,4 +1,5 @@
-"""중계 프로토콜 (PC 쪽) — TV 앱의 relay/RelayClient.kt 와 짝.
+"""중계 프로토콜 (PC 쪽) — TV 앱의 relay/RelayClient.kt 와 짝. 저장소는 1.12.0 부터 Firebase(firebase.Fire),
+TV 가 아직 1.11 이하이면 GitHub 레포(github.GitHub). 아래 '브랜치' 는 두 저장소에서 같은 뜻이다 (Firebase 에서는 이름표 문서).
 
   relay/<tv>/job/<id>  PC → TV   m = 암호화된 작업 목록, d0,d1… = 암호화된 파일 조각(8MB)
   relay/<tv>/res/<id>  TV → PC   m = 암호화된 결과,     d0…   = 내려받기 파일 조각
@@ -18,11 +19,49 @@ from typing import Any, Callable
 
 from .config import RelayConfig
 from .crypto import Box, aad
+from . import firebase
 from .github import API, GitHub
 
-# 조각 하나 = GitHub 요청 하나. GitHub 은 요청 하나가 1분 남짓 넘게 걸리면 거절한다(시험: 초당 40KB 로 2MB 51초 OK · 4MB 100초 거절).
-# TV 회선이 느려 8MB 조각은 TV 가 받는 데 3분 넘게 걸렸다 → 1MB (TV 속도로 25초 안팎)
-CHUNK = 1 * 1024 * 1024
+# 조각 하나 = 요청 하나 · Firestore 문서 하나(문서 한도 1MiB) → 960KB (암호 봉투를 붙여도 한도 안)
+CHUNK = 960 * 1024
+
+_ON_FIRE: dict[tuple[str, str], tuple[float, bool]] = {}
+
+
+def _github(cfg: RelayConfig) -> GitHub:
+    return GitHub(cfg.repo, cfg.token, base=os.environ.get("TVRELAY_GITHUB_API") or API)
+
+
+def _fire(key: str) -> "firebase.Fire":
+    from .config import ROOT
+    return firebase.Fire(key, auth_store=ROOT / "out" / "fb-auth.json")
+
+
+def tv_on_fire(fire: "firebase.Fire", tv: str) -> bool:
+    """TV 앱이 Firebase 를 쓰는가 (1.12.0 이상은 상태를 Firebase 에 올린다). 맞으면 30분, 아니면 2분 기억"""
+    k = (fire.box, tv)
+    c = _ON_FIRE.get(k)
+    if c and time.time() - c[0] < (1800 if c[1] else 120):
+        return c[1]
+    try:
+        on = fire.ref_sha("relay/%s/state" % tv) is not None
+    except Exception:
+        on = False                       # Firebase 에 닿지 않으면 GitHub 로 (예전처럼)
+    _ON_FIRE[k] = (time.time(), on)
+    return on
+
+
+def make_store(cfg: RelayConfig):
+    """이 TV 로 보낼 저장소. Firebase 를 쓰는 TV 면 Firebase 가 먼저, 아니면 GitHub 가 먼저 (읽기·지우기는 둘 다 본다)."""
+    github = _github(cfg) if cfg.token.strip() and not cfg.bt_only else None
+    if not firebase.enabled():
+        if github is None:
+            raise ValueError("GitHub 토큰이 없고 Firebase 도 꺼져 있습니다")
+        return github
+    fire = _fire(cfg.key)
+    if github is None:
+        return fire
+    return firebase.Dual(fire, github) if tv_on_fire(fire, cfg.tv) else firebase.Dual(github, fire)
 
 
 def new_id() -> str:
@@ -73,7 +112,7 @@ class Relay:
     def __init__(self, cfg: RelayConfig, gh: GitHub | None = None):
         self.cfg = cfg
         self.tv = cfg.tv
-        self.gh = gh or GitHub(cfg.repo, cfg.token, base=os.environ.get("TVRELAY_GITHUB_API") or API)
+        self.gh = gh or make_store(cfg)
         self.box = Box(cfg.key)
         self._state: tuple[str, dict[str, Any]] | None = None   # (상태 커밋 sha, 내용) — 같으면 다시 받지 않는다
         self._res: tuple[float, set[str]] | None = None          # (확인 시각, 결과가 올라온 작업 id) — finished()
@@ -231,20 +270,59 @@ def pair_secrets(code: str) -> tuple[str, bytes]:
 
 
 def pair(cfg: RelayConfig, code: str, gh: GitHub | None = None) -> str:
-    """연결 정보(레포·TV 이름·암호키·토큰)를 코드로 암호화해 relay/pair/<id> 에 올린다. TV 가 가져가면 브랜치가 사라진다."""
+    """연결 정보(TV 이름·암호키·토큰)를 코드로 암호화해 올린다: Firebase(p/<id>, TV 1.12.0~)와 GitHub(relay/pair/<id>, 예전 TV) 둘 다.
+    TV 가 어느 한쪽에서 가져가 지우면 연결된 것이다. 돌려주는 값: pair_done 에 넘길 이름"""
     import base64
-    gh = gh or GitHub(cfg.repo, cfg.token, base=os.environ.get("TVRELAY_GITHUB_API") or API)
     pid, key = pair_secrets(code)
     box = Box(base64.urlsafe_b64encode(key).decode().rstrip("="))
-    sealed = box.seal(json.dumps(cfg.to_json(for_tv=True), ensure_ascii=False).encode("utf-8"), ("pair/%s/m" % pid).encode())
+    info = dict(cfg.to_json(for_tv=True), fb=True)
+    sealed = box.seal(json.dumps(info, ensure_ascii=False).encode("utf-8"), ("pair/%s/m" % pid).encode())
     branch = "relay/pair/" + pid
-    gh.delete_branch(branch)
-    gh.create_branch(branch, gh.create_orphan_commit({"m": sealed}, "pair"))
+    sent = 0
+    errors: list[str] = []
+    if firebase.enabled():
+        try:
+            _fire(cfg.key).pair_put(pid, sealed)
+            sent += 1
+        except Exception as e:
+            errors.append("Firebase: %s" % e)
+    if gh is not None or (cfg.token.strip() and not cfg.bt_only):
+        try:
+            g = gh or _github(cfg)
+            g.delete_branch(branch)
+            g.create_branch(branch, g.create_orphan_commit({"m": sealed}, "pair"))
+            sent += 1
+        except Exception as e:
+            errors.append("GitHub: %s" % e)
+    if not sent:
+        raise ValueError("연결 정보를 보내지 못했습니다 — " + " / ".join(errors))
     return branch
 
 
 def pair_done(cfg: RelayConfig, branch: str, gh: GitHub | None = None) -> bool:
-    return (gh or GitHub(cfg.repo, cfg.token, base=os.environ.get("TVRELAY_GITHUB_API") or API)).ref_sha(branch) is None
+    """TV 가 가져갔는가 (Firebase 나 GitHub 어느 한쪽에서 지워졌으면). 가져갔으면 다른 쪽 것도 지운다"""
+    pid = branch.rsplit("/", 1)[-1]
+    on_fire = on_gh = None
+    if firebase.enabled():
+        try:
+            on_fire = _fire(cfg.key).pair_exists(pid)
+        except Exception:
+            on_fire = None
+    if gh is not None or (cfg.token.strip() and not cfg.bt_only):
+        try:
+            on_gh = (gh or _github(cfg)).ref_sha(branch) is not None
+        except Exception:
+            on_gh = None
+    done = on_fire is False or on_gh is False
+    if done:
+        try:
+            if on_fire:
+                _fire(cfg.key).pair_delete(pid)
+            if on_gh:
+                (gh or _github(cfg)).delete_branch(branch)
+        except Exception:
+            pass
+    return done
 
 
 def read_local(path: str | Path) -> bytes:
@@ -254,35 +332,53 @@ def read_local(path: str | Path) -> bytes:
 SWEEP_MAX_AGE = 24 * 3600     # 하루 지난 브랜치는 지운다
 
 
-def sweep(gh: GitHub, max_age: float = SWEEP_MAX_AGE, now: float | None = None) -> list[str]:
-    """중계 레포 청소: 만든 지 하루(max_age)가 지난 작업·결과·받기·업로드·연결 코드 브랜치를 TV 이름과 상관없이 모두 지운다.
-    TV 는 자기 이름 앞으로 온 것만 정리하므로, 안 쓰는 TV 이름(예전 이름 · 꺼진 그룹 TV) 앞으로 간 작업은 영원히 남았다.
-    TV 상태(relay/<tv>/state)는 지우지 않는다 — TV 가 꺼져 있을 때 마지막 파일 목록을 보여 주는 데 쓴다.
-    돌려주는 값: 지운 브랜치 이름"""
+def _stores(gh: Any) -> list[Any]:
+    return [gh.primary, gh.secondary] if isinstance(gh, firebase.Dual) else [gh]
+
+
+def sweep(gh: Any, max_age: float = SWEEP_MAX_AGE, now: float | None = None) -> list[str]:
+    """중계 청소: 만든 지 하루(max_age)가 지난 작업·결과·받기·업로드·연결 코드를 TV 이름과 상관없이 모두 지운다
+    (GitHub 레포와 Firebase 둘 다). TV 는 자기 이름 앞으로 온 것만 정리하므로, 안 쓰는 TV 이름(예전 이름 · 꺼진 그룹 TV)
+    앞으로 간 작업은 영원히 남았다. TV 상태(relay/<tv>/state)는 지우지 않는다 — TV 가 꺼져 있을 때 마지막 파일 목록을 보여 준다.
+    Firebase 에서는 보내다 끊겨 이름표 없이 남은 조각도 지운다. 돌려주는 값: 지운 브랜치 이름"""
     import calendar
     now = now or time.time()
     gone: list[str] = []
-    for branch, sha in gh.matching("relay"):
-        parts = branch.split("/")
-        if len(parts) < 3 or parts[0] != "relay" or parts[-1] == "state":
+    for st in _stores(gh):
+        try:
+            refs = st.matching("relay")
+        except Exception:
             continue
-        t: float | None = None
-        head = parts[-1].split("-")[0]
-        if len(head) == 13 and head.isdigit():                      # 작업 id = <만든 시각 ms>-<임의>
-            t = int(head) / 1000
-        else:                                                       # 연결 코드 등: 커밋 시각으로
+        for branch, sha in refs:
+            parts = branch.split("/")
+            if len(parts) < 3 or parts[0] != "relay" or parts[-1] == "state":
+                continue
+            t: float | None = None
+            head = parts[-1].split("-")[0]
+            if len(head) == 13 and head.isdigit():                      # 작업 id = <만든 시각 ms>-<임의>
+                t = int(head) / 1000
+            elif hasattr(st, "commit_time"):                            # Firebase: 묶음의 만든 시각
+                try:
+                    t = st.commit_time(sha)
+                except Exception:
+                    t = None
+            else:                                                       # GitHub 연결 코드 등: 커밋 시각으로
+                try:
+                    d = st._json("GET", "git/commits/" + sha)
+                    ds = ((d or {}).get("committer") or {}).get("date")
+                    if ds:
+                        t = calendar.timegm(time.strptime(ds, "%Y-%m-%dT%H:%M:%SZ"))
+                except Exception:
+                    t = None
+            if t is not None and now - t > max_age:
+                try:
+                    st.delete_branch(branch)
+                    gone.append(branch)
+                except Exception:
+                    pass
+        if isinstance(st, firebase.Fire):
             try:
-                d = gh._json("GET", "git/commits/" + sha)
-                ds = ((d or {}).get("committer") or {}).get("date")
-                if ds:
-                    t = calendar.timegm(time.strptime(ds, "%Y-%m-%dT%H:%M:%SZ"))
-            except Exception:
-                t = None
-        if t is not None and now - t > max_age:
-            try:
-                gh.delete_branch(branch)
-                gone.append(branch)
+                st.sweep_orphans(max_age, now)
             except Exception:
                 pass
     return gone
-

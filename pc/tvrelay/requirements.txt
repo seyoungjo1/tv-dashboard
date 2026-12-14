@@ -7,3 +7,5 @@ truststore truststore ; sys_platform == "win32"
 cryptography cryptography ; sys_platform != "win32"
 # 동영상 변환(ffmpeg) — 화면보호기에 보내는 동영상을 안드로이드가 반드시 재생하는 규격으로 바꿀 때 (video.py)
 imageio-ffmpeg imageio_ffmpeg
+# 사진 줄이기(1MB 이하) — TV 로 보내는 사진 (photo.py). 없으면 줄이지 않고 그대로 보낸다
+Pillow PIL

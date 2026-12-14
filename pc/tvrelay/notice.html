@@ -80,6 +80,7 @@
   </div>
 </main>
 <script>
+/*__FBRELAY__*/
 const CFG = /*__CONFIG__*/null;
 (() => {
   const $ = (s) => document.querySelector(s);
@@ -141,27 +142,41 @@ const CFG = /*__CONFIG__*/null;
 
   // ── TV 와 주고받기: relay/<tv>/up/<gid>/<id> 로 보내고 relay/<tv>/res/<id> 를 기다린다 ──
   const newId = () => `${Date.now()}-${[...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  let fbRelay = null;
   async function send(ops, data) {
-    const id = newId(), kind = `up/${CFG.gid}`, tree = [];
-    if (data) {
-      tree.push({ path: 'd0', mode: '100644', type: 'blob', sha: await blob(await seal(data, aad(kind, id, 'd0'))) });
+    const id = newId(), kind = `up/${CFG.gid}`, tree = [], sealed = [];
+    if (data) {                                     // 공지 글은 1MB 를 넘지 않는다 → 조각 하나
+      sealed.push(['d0', await seal(data, aad(kind, id, 'd0'))]);
       ops[0].chunks = ['d0']; ops[0].size = data.length; ops[0].sha256 = await sha256(data); ops[0].overwrite = true;
     }
-    tree.push({ path: 'm', mode: '100644', type: 'blob', sha: await blob(await seal(enc.encode(JSON.stringify({ v: 1, id, created: Date.now(), ops })), aad(kind, id, 'm'))) });
-    const t = await gh('POST', 'git/trees', { tree });
-    const c = await gh('POST', 'git/commits', { message: 'up', tree: t.sha, parents: [] });
-    await gh('POST', 'git/refs', { ref: `refs/heads/relay/${CFG.tv}/up/${CFG.gid}/${id}`, sha: c.sha });
+    sealed.push(['m', await seal(enc.encode(JSON.stringify({ v: 1, id, created: Date.now(), ops })), aad(kind, id, 'm'))]);
+    const FB = CFG.fb ? (fbRelay || (fbRelay = makeFbRelay(CFG.fb, SECRET.box))) : null;
+    if (FB) {
+      await FB.put(CFG.tv, CFG.gid, id, sealed);
+    } else {
+      for (const [name, d] of sealed) tree.push({ path: name, mode: '100644', type: 'blob', sha: await blob(d) });
+      const t = await gh('POST', 'git/trees', { tree });
+      const c = await gh('POST', 'git/commits', { message: 'up', tree: t.sha, parents: [] });
+      await gh('POST', 'git/refs', { ref: `refs/heads/relay/${CFG.tv}/up/${CFG.gid}/${id}`, sha: c.sha });
+    }
     const resBranch = `relay/${CFG.tv}/res/${id}`;
     for (let i = 0; i < 80; i++) {
-      await new Promise(r => setTimeout(r, 3000));
+      await new Promise(r => setTimeout(r, FB ? 2000 : 3000));
       $('#prog').style.width = Math.min(95, 10 + i * 4) + '%';
-      const ref = await gh('GET', 'git/ref/heads/' + resBranch);
-      if (!ref) continue;
-      const commit = await gh('GET', 'git/commits/' + ref.object.sha);
-      const tr = await gh('GET', 'git/trees/' + commit.tree.sha);
-      const m = tr.tree.find(x => x.path === 'm');
-      const res = JSON.parse(dec.decode(await open(await gh('GET', 'git/blobs/' + m.sha, null, true), aad('res', id, 'm'))));
-      await gh('DELETE', 'git/refs/heads/' + resBranch);
+      let mSealed;
+      if (FB) {
+        mSealed = await FB.result(CFG.tv, id);
+        if (!mSealed) continue;
+      } else {
+        const ref = await gh('GET', 'git/ref/heads/' + resBranch);
+        if (!ref) continue;
+        const commit = await gh('GET', 'git/commits/' + ref.object.sha);
+        const tr = await gh('GET', 'git/trees/' + commit.tree.sha);
+        const m = tr.tree.find(x => x.path === 'm');
+        mSealed = await gh('GET', 'git/blobs/' + m.sha, null, true);
+        await gh('DELETE', 'git/refs/heads/' + resBranch);
+      }
+      const res = JSON.parse(dec.decode(await open(mSealed, aad('res', id, 'm'))));
       $('#prog').style.width = '100%';
       return res;
     }

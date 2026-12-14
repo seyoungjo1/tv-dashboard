@@ -134,7 +134,15 @@ def bake(cfg: RelayConfig, g: dict[str, Any], password: str, tool_token: str = "
     if len(password or "") < MIN_PASSWORD:
         raise ValueError("업로드 비밀번호는 %d자 이상으로 정하세요" % MIN_PASSWORD)
     bt_only = getattr(cfg, "bt_only", False)              # 블루투스 전용: GitHub 토큰·레포를 넣지 않는다 (블루투스로만 보냄)
-    secret: dict[str, Any] = {"key": g["key"], "token": "" if bt_only else (tool_token or cfg.token)}
+    from . import firebase
+    use_fb = not bt_only and firebase.enabled()
+    if use_fb and cfg.token.strip():                      # TV 앱이 아직 1.11 이하이면(Firebase 를 안 봄) 예전처럼 GitHub 도구
+        from .relay import _fire, tv_on_fire
+        use_fb = tv_on_fire(_fire(cfg.key), cfg.tv)
+    # 1.12.0~: 인터넷으로는 Firebase 로 보낸다 — GitHub 토큰을 도구에 넣지 않는다. 상자는 이 폴더 키에서 만든 것(관리자 상자와 다름)
+    secret: dict[str, Any] = {"key": g["key"], "token": "" if (bt_only or use_fb) else (tool_token or cfg.token)}
+    if use_fb:
+        secret["box"] = firebase.box_of(g["key"])
     if app is not None and app.get("tsKey"):            # 직원 앱: Tailscale 인증 키 · TV 주소도 같은 비밀번호로 잠근다
         secret["ts"] = {"key": app["tsKey"], "addr": app.get("tsAddr") or ""}
     conf = {
@@ -145,12 +153,18 @@ def bake(cfg: RelayConfig, g: dict[str, Any], password: str, tool_token: str = "
         "bt": True,                              # 블루투스(TV 근처)로도 보낼 수 있음 — TV 앱 1.11.0 이상
         "app": app is not None,                  # 직원 앱(zip) 안의 화면 — 내장 Python 이 Tailscale → 블루투스로 전달 (TV 앱 1.11.2 이상)
     }
+    if use_fb:                                   # Firebase 주소 (비밀 아님) — TV 앱 1.12.0 이상
+        ep = firebase._endpoints()
+        conf["fb"] = {k: ep[k] for k in ("auth", "token", "fs", "db", "ns", "project", "key")}
+        conf["repo"], conf["api"] = "", ""
     if g.get("kind") == "notice":
         conf["file"] = NOTICE_FILE
     tpl = (HERE / ("notice.html" if g.get("kind") == "notice" else "uploader.html")).read_text(encoding="utf-8")
     js = json.dumps(conf, ensure_ascii=False).replace("</", "<\\/")
     if "/*__CONFIG__*/null" not in tpl:
         raise ValueError("uploader.html 템플릿이 올바르지 않습니다")
+    if "/*__FBRELAY__*/" in tpl:            # Firebase 중계 (도구 공통)
+        tpl = tpl.replace("/*__FBRELAY__*/", (HERE / "static" / "fbrelay.js").read_text(encoding="utf-8").replace("</", "<\\/"))
     if "/*__XLPASTE__*/" in tpl:            # 엑셀 붙여넣기 해석기 (관리자 화면과 같은 파일)
         xl = (HERE / "static" / "xlpaste.js").read_text(encoding="utf-8").replace("</", "<\\/")
         tpl = tpl.replace("/*__XLPASTE__*/", xl)

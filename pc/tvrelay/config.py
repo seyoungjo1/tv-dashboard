@@ -98,7 +98,9 @@ def validate(cfg: RelayConfig) -> None:
     decode_key(cfg.key)
     if cfg.mode not in ("auto", "bt"):
         raise ConfigError("mode 는 auto 또는 bt 입니다: %s" % cfg.mode)
-    if not cfg.token.strip() and not cfg.bt_only:
+    # 1.12.0 부터 중계는 Firebase — GitHub 토큰은 아직 1.11 이하인 TV 로 보낼 때만 필요하다 (없어도 된다)
+    import os
+    if not cfg.token.strip() and not cfg.bt_only and os.environ.get("TVRELAY_FIREBASE", "1") == "0":
         raise ConfigError("GitHub 토큰이 비어 있습니다 (GitHub 없이 쓰려면 블루투스 전용으로 설정하세요)")
 
 
@@ -159,7 +161,7 @@ def add_tv(name: str, root: Path | None = None) -> RelayConfig:
 def select_tv(name: str, root: Path | None = None) -> RelayConfig:
     cfg = load(root)
     if cfg is None:
-        raise ConfigError("먼저 GitHub 토큰을 저장하세요")
+        raise ConfigError("먼저 [처음 설정]에서 저장하세요")
     cfg = cfg.with_tv(name.strip())
     save(cfg, root)
     return cfg
@@ -169,7 +171,7 @@ def remove_tv(name: str, root: Path | None = None) -> RelayConfig:
     """목록에서만 뺀다 (TV 의 자료·백업은 그대로). 지금 고른 TV 는 뺄 수 없다"""
     cfg = load(root)
     if cfg is None:
-        raise ConfigError("먼저 GitHub 토큰을 저장하세요")
+        raise ConfigError("먼저 [처음 설정]에서 저장하세요")
     if name == cfg.tv:
         raise ConfigError("지금 고른 TV 는 뺄 수 없습니다 — 다른 TV 를 고른 뒤 빼세요")
     cfg = replace(cfg, tvs=tuple(t for t in cfg.all_tvs if t != name))

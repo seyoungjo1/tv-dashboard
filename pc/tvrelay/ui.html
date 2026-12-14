@@ -244,11 +244,11 @@
   <div class="card">
     <h2 style="margin-top:0">1. 연결 방식</h2>
     <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-      <span class="seg" id="sMode"><button type="button" data-m="auto">GitHub 우편함 (어디서나)</button><button type="button" data-m="bt">블루투스만 (GitHub 없이 · TV 근처)</button></span>
+      <span class="seg" id="sMode"><button type="button" data-m="auto">인터넷 우편함 (어디서나)</button><button type="button" data-m="bt">블루투스만 (GitHub 없이 · TV 근처)</button></span>
     </div>
-    <p class="hint" id="sModeHint">GitHub 공개 레포를 우체통으로만 씁니다. 내용은 모두 암호화되고 자료는 TV 에만 저장됩니다. 암호키는 자동으로 만들어집니다.</p>
+    <p class="hint" id="sModeHint">Firebase 를 우체통으로만 씁니다. 내용은 모두 암호화되고, TV 가 가져가면 바로 지워집니다. 자료는 TV 에만 저장되고 암호키는 자동으로 만들어집니다.</p>
     <div class="grid2">
-      <div class="ghOnly"><label>토큰 (tv-dashboard-relay · Contents 읽기·쓰기)</label><input type="password" id="sToken" placeholder="github_pat_…"></div>
+      <div class="ghOnly"><label>(선택) GitHub 토큰 — 앱 1.11 이하 TV 에 보낼 때만. 비워도 됩니다</label><input type="password" id="sToken" placeholder="github_pat_… (비워도 됨)"></div>
       <div class="ghOnly"><label>중계 레포</label><input type="text" id="sRepo"></div>
       <div><label>TV 이름 (영문 · 새 이름을 넣으면 TV 가 하나 더 추가되고, 기존 TV 는 그대로 관리됩니다)</label><input type="text" id="sTv"></div>
     </div>
@@ -678,8 +678,8 @@
     $('#sMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === setupMode));
     document.querySelectorAll('.ghOnly').forEach(el => el.classList.toggle('hidden', bt));
     document.querySelectorAll('.btOnlyHint').forEach(el => el.classList.toggle('hidden', !bt));
-    $('#sModeHint').innerHTML = bt ? 'GitHub 를 쓰지 않습니다. 토큰이 필요 없고, 짝지은 PC 가 <b>TV 가까이(10m)</b> 에서 블루투스로 바로 보냅니다. TV 에 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 닿으면 저절로 보냅니다. 암호키는 자동으로 만들어집니다.'
-      : 'GitHub 공개 레포를 우체통으로만 씁니다. 내용은 모두 암호화되고 자료는 TV 에만 저장됩니다. 암호키는 자동으로 만들어집니다.';
+    $('#sModeHint').innerHTML = bt ? '인터넷 우편함을 쓰지 않습니다. 짝지은 PC 가 <b>TV 가까이(10m)</b> 에서 블루투스로 바로 보냅니다. TV 에 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 닿으면 저절로 보냅니다. 암호키는 자동으로 만들어집니다.'
+      : 'Firebase 를 우체통으로만 씁니다. 내용은 모두 암호화되고, TV 가 가져가면 바로 지워집니다. 자료는 TV 에만 저장되고 암호키는 자동으로 만들어집니다.';
     if (bt) loadPairPorts();
   }
   $('#sMode').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { setupMode = b.dataset.m; renderSetupMode(); } };

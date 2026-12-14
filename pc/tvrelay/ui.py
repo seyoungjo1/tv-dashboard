@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import __version__, backup, bt, config, direct, grants, groups, outbox, syncbat, tvindex, update, versions, video
+from . import __version__, backup, bt, config, direct, grants, groups, outbox, photo, syncbat, tvindex, update, versions, video
 from .relay import LANES, Job, Relay, pair, pair_done
 
 HERE = Path(__file__).resolve().parent
@@ -297,7 +297,7 @@ class Api:
         """설정을 읽고 지금 TV 의 기록으로 맞춘다 (GitHub 와 상관없이)"""
         cfg = config.load(self.root)
         if cfg is None:
-            raise ValueError("아직 설정되지 않았습니다. [처음 설정]에서 GitHub 토큰을 넣거나 '블루투스 전용' 으로 설정하세요.")
+            raise ValueError("아직 설정되지 않았습니다. [처음 설정]에서 [저장]을 누르세요.")
         if cfg.tv != self._tv:
             self._switch(cfg.tv)
         return cfg
@@ -553,7 +553,10 @@ class Api:
         cfg = config.setup(str(body.get("token", "")), str(body.get("repo", "")), str(body.get("tv", "")), self.root,
                            tool_token=None if tool is None else str(tool), mode=str(body["mode"]) if body.get("mode") else None)
         if not cfg.bt_only:
-            Relay(cfg).gh.repo_info()        # 레포·토큰 확인
+            from . import firebase
+            gh = Relay(cfg).gh
+            for st in ([gh.primary, gh.secondary] if isinstance(gh, firebase.Dual) else [gh]):
+                st.repo_info()               # Firebase 로그인·규칙 확인 · (토큰이 있으면) 레포·토큰 확인
         self._relay = None
         self._ensure_tv()
         return self.info()
@@ -1058,8 +1061,11 @@ class Api:
                 if kind == "put" and not must_put and not q and self.unchanged(path, data, vers):
                     skipped.append(path)                    # 바뀌지 않은 파일은 보내지 않는다
                     continue
-                if kind == "put" and video.is_main_path(path) and video.is_video(path):
-                    data = video.prepare(path.rsplit("/", 1)[-1], data, echo)   # 화면보호기 동영상은 TV 가 반드시 트는 규격으로
+                if kind == "put" and ((video.is_main_path(path) and video.is_video(path)) or photo.is_photo(path)):
+                    if photo.is_photo(path):
+                        data = photo.prepare(path.rsplit("/", 1)[-1], data, echo)   # 사진은 1MB 이하로 (원본은 PC 에 그대로)
+                    else:
+                        data = video.prepare(path.rsplit("/", 1)[-1], data, echo)   # 화면보호기 동영상은 TV 가 반드시 트는 규격으로
                     if q and not must_put and q.get("h") == versions.sha(data):
                         skipped.append(path); queued_skip.append(path); continue
                     if not must_put and not q and self.unchanged(path, data, vers):

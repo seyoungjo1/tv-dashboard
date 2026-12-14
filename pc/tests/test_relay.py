@@ -1,6 +1,7 @@
 """PC 쪽 중계 프로토콜 시험 — 가짜 GitHub + 파이썬으로 흉내 낸 TV."""
 from __future__ import annotations
 
+import os
 import hashlib
 import json
 import tempfile
@@ -263,6 +264,44 @@ class SyncTest(unittest.TestCase):
             rc, out = sync()
             self.assertEqual([x.split(" (")[0] for x in out if "올림" in x], ["  올림: data.json"])
             self.assertEqual(store["원가/data.json"], b'{"v":2}')
+        finally:
+            fake.close()
+
+    def test_sync_shrinks_big_photo_once_and_then_sees_it_unchanged(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow 없음")
+        import io as _io
+        from tvrelay import syncbat, photo
+        fake = FakeGitHub()
+        try:
+            root = Path(tempfile.mkdtemp())
+            cfg = config.setup("tok", "o/relay", "osan", root)
+            gh = GitHub(cfg.repo, cfg.token, base=fake.base)
+            relay, box = Relay(cfg, gh), Box(cfg.key)
+            src = Path(tempfile.mkdtemp())
+            b = _io.BytesIO()
+            Image.frombytes("RGB", (3000, 2000), os.urandom(3000 * 2000 * 3)).save(b, "JPEG", quality=95)
+            (src / "사진.jpg").write_bytes(b.getvalue())
+            store: dict[str, bytes] = {}
+
+            def sync():
+                tree = [{"p": p, "d": False, "s": len(d), "t": 1, "h": hashlib.sha256(d).hexdigest()} for p, d in store.items()]
+                m = box.seal(json.dumps({"v": 1, "time": 0, "tree": tree}).encode(), aad(cfg.tv, "state", "state", "m"))
+                gh.delete_branch("relay/osan/state")
+                gh.create_branch("relay/osan/state", gh.create_orphan_commit({"m": m}, "state"))
+                out: list[str] = []
+                rc = syncbat.run(root, relay, src, "원가", wait=0, echo=out.append)
+                fake_tv_process(gh, box, cfg.tv, store)
+                return rc, out
+
+            rc, out = sync()
+            self.assertEqual(rc, 0)
+            self.assertLessEqual(len(store["원가/사진.jpg"]), photo.LIMIT)
+            self.assertTrue(any("사진 줄임" in x for x in out))
+            rc, out = sync()
+            self.assertIn("바뀐 파일이 없습니다", out[-1])      # 줄인 결과로 비교 → 다시 보내지 않는다
         finally:
             fake.close()
 

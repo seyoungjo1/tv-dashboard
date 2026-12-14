@@ -181,9 +181,11 @@ def main(argv: list[str] | None = None) -> int:
         r = _relay(a.tv)
         from . import backup
         blob = read_local(a.local)
-        from . import video
+        from . import photo, video
         if video.is_main_path(a.remote) and video.is_video(a.remote):
             blob = video.prepare(a.remote.rsplit("/", 1)[-1], blob)      # 화면보호기 동영상은 TV 가 반드시 트는 규격으로
+        elif photo.is_photo(a.remote):
+            blob = photo.prepare(a.remote.rsplit("/", 1)[-1], blob)      # 사진은 1MB 이하로
         id_ = r.submit(Job().put(a.remote, blob))
         backup.record_put(ROOT, r.tv, a.remote.strip().strip("/"), blob)
         print("보냄: %s → %s (작업 %s)" % (a.local, a.remote, id_))
@@ -205,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         import time as _t
         cfg = config.load(ROOT)
         if cfg is None:
-            raise SystemExit("먼저 tvrun.bat 에서 GitHub 토큰을 설정하세요.")
+            raise SystemExit("먼저 tvrun.bat 에서 [처음 설정]을 저장하세요.")
         branch = pair(cfg, a.code)
         print("연결 정보를 보냈습니다. TV 가 가져가기를 기다립니다 (최대 2분)…")
         for _ in range(40):
