@@ -1,0 +1,27 @@
+name: probe blob size (temporary)
+on:
+  push:
+    branches: ["claude/gifted-ramanujan-2avgiw"]
+    paths: [".github/workflows/probe-relay.yml"]
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { T: "${{ github.token }}" }
+        run: |
+          python3 - <<'PY'
+          import os, json, base64, urllib.request, time
+          T=os.environ["T"]; R="seyoungjo1/tv-dashboard"
+          for mb in (0.5, 2, 4, 6, 7, 8, 8.01):
+              data=os.urandom(int(mb*1024*1024)+32)
+              body=json.dumps({"content":base64.b64encode(data).decode(),"encoding":"base64"}).encode()
+              req=urllib.request.Request(f"https://api.github.com/repos/{R}/git/blobs",data=body,method="POST",
+                  headers={"Authorization":"Bearer "+T,"Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"tv-dashboard-relay","X-GitHub-Api-Version":"2022-11-28"})
+              t=time.time()
+              try:
+                  r=urllib.request.urlopen(req,timeout=120); print(mb,"MB raw,",len(body)//1048576,"MB body ->",r.status,round(time.time()-t,1),"s")
+              except urllib.error.HTTPError as e:
+                  print(mb,"MB raw,",len(body)//1048576,"MB body ->",e.code,repr(e.read()[:200]),round(time.time()-t,1),"s")
+          PY
