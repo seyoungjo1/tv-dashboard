@@ -810,7 +810,8 @@ class Api:
     # ── TV 가 아직 받지 않은 올리기 ──
     QUEUED_MAX_AGE = 3 * 24 * 3600
     PREVIEW_FILE_MAX = 16 * 1024 * 1024     # GitHub 로 받는 미리보기: 이보다 큰 파일은 받지 않는다
-    PREVIEW_JOB_MAX = 8 * 1024 * 1024       # 미리보기 작업 하나에 담는 크기
+    PREVIEW_JOB_MAX = 4 * 1024 * 1024       # 미리보기 작업 하나에 담는 크기 (작게 나눠야 받는 진행이 보이고, 하나가 늦어도 나머지는 먼저 뜬다)
+    PREVIEW_JOB_FILES = 8                    # 미리보기 작업 하나에 담는 파일 수
     PREVIEW_AUTO_MAX = 2 * 1024 * 1024      # 화면을 열 때 저절로 받는 미리보기 파일 크기 (이보다 크면 눌렀을 때만)
 
     def _load_queued(self) -> dict[str, dict[str, Any]]:
@@ -920,7 +921,7 @@ class Api:
             big = big + huge
             groups_: list[list[str]] = []
             for p in (p for p in new if p not in huge):
-                if not groups_ or len(groups_[-1]) >= 20 or sum(size(x) for x in groups_[-1]) + size(p) > self.PREVIEW_JOB_MAX:
+                if not groups_ or len(groups_[-1]) >= self.PREVIEW_JOB_FILES or sum(size(x) for x in groups_[-1]) + size(p) > self.PREVIEW_JOB_MAX:
                     groups_.append([])
                 groups_[-1].append(p)
             # TV 앱 1.11.4 부터는 받기 작업을 따로 된 줄로 — TV 가 파일을 올리는 동안에도 업로드·삭제는 바로 반영된다
@@ -940,7 +941,16 @@ class Api:
                 self._save_preview_jobs()
             if not ids:
                 return {"ready": not big, "missing": big}
-        return {"ids": sorted(ids), "count": len(need), "missing": big}
+            jobs = [{"id": i, "count": len(self.preview_jobs.get(i, [])),
+                     "bytes": sum(size(x) for x in self.preview_jobs.get(i, []))} for i in sorted(ids)]
+        # 진행 표시용: 작업마다 파일 수·크기, 같은 줄에서 이 작업들보다 먼저 보낸(TV 가 먼저 처리할) 작업 수
+        ahead = 0
+        try:
+            first = min(ids)
+            ahead = sum(1 for i in self.relay().pending(lanes=(lane,)) if i < first)
+        except Exception:
+            pass
+        return {"ids": sorted(ids), "count": len(need), "missing": big, "jobs": jobs, "ahead": ahead, "lane": lane}
 
     def put_stage(self, data: bytes) -> dict[str, Any]:
         sid = uuid.uuid4().hex

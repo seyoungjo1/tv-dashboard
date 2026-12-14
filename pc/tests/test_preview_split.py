@@ -109,10 +109,15 @@ class PreviewSplitTest(unittest.TestCase):
             sizes = {}
             for id_ in r["ids"]:
                 paths = api.preview_jobs[id_]
-                self.assertLessEqual(len(paths), 20)
-                self.assertLessEqual(sum(len(store[p]) for p in paths), ui.Api.PREVIEW_JOB_MAX)
+                self.assertLessEqual(len(paths), ui.Api.PREVIEW_JOB_FILES)
+                if len(paths) > 1:                                          # 혼자서 큰 파일은 한 작업에 하나
+                    self.assertLessEqual(sum(len(store[p]) for p in paths), ui.Api.PREVIEW_JOB_MAX)
                 for p in paths:
                     sizes[p] = id_
+            self.assertEqual([j["id"] for j in r["jobs"]], r["ids"])        # 진행 표시: 작업마다 파일 수·크기
+            self.assertEqual(sum(j["count"] for j in r["jobs"]), len(store) - 1)
+            self.assertEqual(sum(j["bytes"] for j in r["jobs"]), sum(len(b) for p, b in store.items() if p != "a/huge.mp4"))
+            self.assertEqual(r["ahead"], 0)
             self.assertNotIn("a/huge.mp4", sizes)                       # 큰 파일은 미리보기로 받지 않음
             self.assertEqual(set(sizes), set(store) - {"a/huge.mp4"})
             self.assertNotEqual(sizes["a/big.json"], sizes["a/big2.json"])  # 6MB + 6MB 는 한 작업에 넣지 않음
