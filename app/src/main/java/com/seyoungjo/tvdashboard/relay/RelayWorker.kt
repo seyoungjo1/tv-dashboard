@@ -310,6 +310,10 @@ object RelayWorker {
         if (now - l.lastCleanup > CLEANUP_MS) {
             l.lastCleanup = now
             try { c.cleanup(RESULT_MAX_AGE_MS) } catch (e: Throwable) { Log.w(TAG, "cleanup ${l.name}", e) }
+            // 직원 도구 상자: 도구가 결과를 읽기 전에 닫혔으면 결과가 남는다 → 1시간 지난 것은 지운다
+            if (c.api is FireStore) for (g in GrantStore.all().values) {
+                try { grantClient(g.gid, g.key)?.cleanup(RESULT_MAX_AGE_MS) } catch (e: Throwable) { Log.w(TAG, "cleanup grant ${g.gid}", e) }
+            }
         }
         return failed
     }

@@ -20,3 +20,4 @@ firebase/*.log
 pc/firebase-debug.log
 firebase-debug.log
 pc/*-debug.log
+docs/examples/.upload_json.auth.json

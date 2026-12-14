@@ -87,6 +87,8 @@ jobs:
           HTML
           ls -la emu-content/main
           python3 -m pip install -q websocket-client pillow cryptography
+      - name: 다른 프로그램용 예제(docs/examples/upload_json.py)를 진짜 Firebase 에뮬레이터 · 규칙으로
+        run: cd pc && FIREBASE_EMU=1 python3 -W ignore -m unittest tests.test_example_upload -v
       - name: TV 에 깔린 것과 같은 최신 릴리스 APK 받기
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
