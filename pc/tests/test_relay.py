@@ -15,9 +15,9 @@ from tvrelay.relay import CHUNK, Job, Relay, pair, pair_done, pair_secrets
 from .fake_github import FakeGitHub
 
 
-def fake_tv_process(gh: GitHub, box: Box, tv: str, store: dict[str, bytes]) -> None:
-    """TV 앱(RelayWorker)과 같은 순서로 작업을 처리하는 흉내."""
-    for branch, sha in gh.matching("relay/%s/job/" % tv):
+def fake_tv_process(gh: GitHub, box: Box, tv: str, store: dict[str, bytes], lanes: tuple = ("job", "get")) -> None:
+    """TV 앱(RelayWorker)과 같은 순서로 작업을 처리하는 흉내. lanes: 업로드 줄(job) · 받기 줄(get, 1.11.4 — 따로 돈다)"""
+    for branch, sha in [x for lane in lanes for x in gh.matching("relay/%s/%s/" % (tv, lane))]:
         id_ = branch.rsplit("/", 1)[-1]
         files = gh.commit_files(sha)
         man = json.loads(box.open(gh.blob(files["m"]), aad(tv, "job", id_, "m")))

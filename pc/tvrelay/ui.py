@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__, backup, bt, config, direct, grants, groups, outbox, syncbat, tvindex, update, versions, video
-from .relay import Job, Relay, pair, pair_done
+from .relay import LANES, Job, Relay, pair, pair_done
 
 HERE = Path(__file__).resolve().parent
 RESTART_CODE = 75                  # cli.RESTART_CODE 와 같은 값 — 감시자가 이 코드를 보면 새 코드로 다시 띄운다
@@ -737,14 +737,60 @@ class Api:
     def _meta_path(self) -> Path:
         return self.preview / ".meta.json"
 
+    # 미리보기 캐시 기록(.meta.json): 경로 → {t, s, local, h}.
+    # 예전에는 잠금 없이 '파일 전체 읽기 → 고치기 → 전체 쓰기' 였다. 결과 두 개가 동시에 들어오면 한쪽이 쓰는 도중의 파일을 읽어
+    # 빈 기록으로 보고 자기 것 하나만 적어 덮어써 캐시 기록이 통째로 날아갔다 → 직접 올린 파일까지 TV 에서 매번 다시 받았다.
+    # 이제는 잠금 + 메모리에 들고 있는 기록 + 임시 파일에 쓴 뒤 바꿔 넣기(쓰는 도중의 파일을 읽을 일이 없음).
+    _meta_lock = threading.RLock()
+
     def _meta(self) -> dict[str, Any]:
+        with self._meta_lock:
+            path = self._meta_path()
+            try:
+                stamp = path.stat().st_mtime_ns
+            except OSError:
+                stamp = None
+            mem = getattr(self, "_meta_mem", None)
+            if mem is None or mem[0] != path or mem[1] != stamp:  # 다른 곳(예: 자동 업로드 .bat)이 고쳤으면 다시 읽는다
+                try:
+                    d = json.loads(path.read_text(encoding="utf-8"))
+                    d = d if isinstance(d, dict) else {}
+                except FileNotFoundError:
+                    d = {}
+                except (OSError, ValueError):
+                    d = self._meta_recover(path)
+                self._meta_mem = (path, stamp, d)
+            return dict(self._meta_mem[2])
+
+    def _meta_recover(self, path: Path) -> dict[str, Any]:
+        """기록 파일이 깨졌으면(예전 버전이 쓰다 만 것) 비우지 말고, 지난번에 잘 쓴 사본에서 되살린다"""
         try:
-            return json.loads(self._meta_path().read_text(encoding="utf-8"))
+            d = json.loads(path.with_name(path.name + ".bak").read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             return {}
 
     def _save_meta(self, m: dict[str, Any]) -> None:
-        self._meta_path().write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        with self._meta_lock:
+            path = self._meta_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            data = json.dumps(m, ensure_ascii=False)
+            tmp.write_text(data, encoding="utf-8")
+            try:
+                os.replace(tmp, path)
+            except OSError:                                 # 백신 등이 잠깐 잡고 있으면 그냥 쓴다
+                path.write_text(data, encoding="utf-8")
+                tmp.unlink(missing_ok=True)
+            try:
+                path.with_name(path.name + ".bak").write_text(data, encoding="utf-8")   # 잘 쓴 사본 (깨졌을 때 되살리기용)
+            except OSError:
+                pass
+            try:
+                stamp = path.stat().st_mtime_ns
+            except OSError:
+                stamp = None
+            self._meta_mem = (path, stamp, dict(m))
 
     def _cache_file(self, rel: str) -> Path:
         parts = [p for p in rel.replace("\\", "/").split("/") if p and p not in (".", "..")]
@@ -756,9 +802,10 @@ class Api:
         f = self._cache_file(rel)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)
-        m = self._meta()
-        m[rel] = {"t": t, "s": len(data), "local": local, "h": versions.sha(data)}
-        self._save_meta(m)
+        with self._meta_lock:                               # 읽기·고치기·쓰기를 한 번에 (동시에 들어온 결과가 서로 지우지 않게)
+            m = self._meta()
+            m[rel] = {"t": t, "s": len(data), "local": local, "h": versions.sha(data)}
+            self._save_meta(m)
 
     # ── TV 가 아직 받지 않은 올리기 ──
     QUEUED_MAX_AGE = 3 * 24 * 3600
@@ -876,17 +923,19 @@ class Api:
                 if not groups_ or len(groups_[-1]) >= 20 or sum(size(x) for x in groups_[-1]) + size(p) > self.PREVIEW_JOB_MAX:
                     groups_.append([])
                 groups_[-1].append(p)
+            # TV 앱 1.11.4 부터는 받기 작업을 따로 된 줄로 — TV 가 파일을 올리는 동안에도 업로드·삭제는 바로 반영된다
+            lane = "get" if "get-lane" in ((self._last_state or {}).get("caps") or []) else "job"
             for g in groups_:
                 job = Job()
                 for p in g:
                     job.op("get", path=p)
-                id_ = self.relay().submit(job)
+                id_ = self.relay().submit(job, lane=lane)
                 self.preview_jobs[id_] = g
                 self.preview_at[id_] = time.time()
                 for p in g:
                     self.pending_paths[p] = id_
                 ids.add(id_)
-                echo("미리보기용으로 TV 에서 %d개 받는 중… (%s)" % (len(g), id_))
+                echo("미리보기용으로 TV 에서 %d개 받는 중… (%s%s)" % (len(g), id_, ", 받기 줄" if lane == "get" else ""))
             if groups_:
                 self._save_preview_jobs()
             if not ids:
@@ -1561,7 +1610,7 @@ class Api:
                         outbox.cancel(self.root, tv, qid)
                 else:
                     r = self.relay() if tv == cfg.tv else Relay(cfg.with_tv(tv))
-                    gone = r.pending()
+                    gone = r.pending(lanes=LANES)                    # 받기 줄(get)도
                     for id_ in gone:
                         r.cancel(id_)
                 counts[tv] = len(gone)

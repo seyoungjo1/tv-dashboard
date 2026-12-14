@@ -15,10 +15,13 @@ from .fake_github import FakeGitHub
 from .test_groups_flow import publish_state
 
 
-def publish_state_h(gh, box, tv, store, t=1000):
-    """TV 처럼 파일마다 버전(h = SHA-256)·수정 시각(t)을 실어 상태를 올린다"""
+def publish_state_h(gh, box, tv, store, t=1000, caps=None):
+    """TV 처럼 파일마다 버전(h = SHA-256)·수정 시각(t)을 실어 상태를 올린다. caps=["get-lane"] = TV 앱 1.11.4 (받기 줄)"""
     tree = [{"p": p, "s": len(b), "t": t, "h": hashlib.sha256(b).hexdigest()} for p, b in store.items()]
-    m = box.seal(json.dumps({"v": 1, "time": int(time.time() * 1000), "tree": tree}).encode(), aad(tv, "state", "state", "m"))
+    st = {"v": 1, "time": int(time.time() * 1000), "tree": tree}
+    if caps is not None:
+        st["caps"] = caps
+    m = box.seal(json.dumps(st).encode(), aad(tv, "state", "state", "m"))
     if gh.ref_sha("relay/%s/state" % tv):
         gh.delete_branch("relay/%s/state" % tv)
     gh.create_branch("relay/%s/state" % tv, gh.create_orphan_commit({"m": m}, "state"))
@@ -168,3 +171,70 @@ class PreviewCollectTest(unittest.TestCase):
             else:
                 os.environ["TVRELAY_GITHUB_API"] = old
             fake.close()
+
+
+
+class GetLaneTest(unittest.TestCase):
+    def test_preview_uses_get_lane_and_uploads_do_not_wait(self):
+        """TV 가 받기 줄을 알면(1.11.4) 미리보기 받기는 relay/<tv>/get/ 으로 — TV 가 그것을 올리는 동안에도 업로드는 바로 반영된다.
+        모르는 TV(1.11.3 이하)에는 예전처럼 업로드 줄(job)로"""
+        from .test_relay import fake_tv_process
+        fake = FakeGitHub()
+        old = os.environ.get("TVRELAY_GITHUB_API")
+        os.environ["TVRELAY_GITHUB_API"] = fake.base
+        try:
+            root = Path(tempfile.mkdtemp())
+            cfg = config.setup("tok", "o/relay", "tv1", root)
+            gh = GitHub(cfg.repo, cfg.token, base=fake.base)
+            box = Box(cfg.key)
+            store = {"a/icon.png": b"icon-a", "a/index.html": b"<h1>a</h1>"}
+            publish_state_h(gh, box, "tv1", store)                       # 옛 TV: caps 없음
+            api = ui.Api(root)
+            api.state()
+            r = api.request_preview({"paths": ["a/icon.png"], "auto": True})
+            self.assertEqual([b.rsplit("/", 1)[-1] for b, _ in gh.matching("relay/tv1/job/")], r["ids"])
+            self.assertEqual(gh.matching("relay/tv1/get/"), [])
+            api.reset_jobs({})
+            publish_state_h(gh, box, "tv1", store, caps=["get-lane"])      # 새 TV
+            api.state()
+            r = api.request_preview({"paths": ["a/index.html"], "auto": True})
+            self.assertEqual([b.rsplit("/", 1)[-1] for b, _ in gh.matching("relay/tv1/get/")], r["ids"])
+            sid = api.put_stage(b"new")["id"]
+            s = api.send({"ops": [{"op": "put", "path": "a/new.txt", "stage": sid}]})
+            fake_tv_process(gh, box, "tv1", store, lanes=("job",))         # 받기 줄이 아직 끝나지 않았어도 업로드는 반영
+            self.assertEqual(store["a/new.txt"], b"new")
+            self.assertTrue(api.result(s["id"])["ok"])
+            self.assertEqual(api.relay().pending(lanes=ui.LANES), r["ids"])
+            self.assertEqual(api.reset_jobs({})["removed"], 1)              # [업로드 초기화]는 받기 줄도 비운다
+            self.assertEqual(gh.matching("relay/tv1/get/"), [])
+        finally:
+            if old is None:
+                os.environ.pop("TVRELAY_GITHUB_API", None)
+            else:
+                os.environ["TVRELAY_GITHUB_API"] = old
+            fake.close()
+
+
+class CacheMetaTest(unittest.TestCase):
+    def test_concurrent_cache_puts_keep_every_entry(self):
+        """결과가 동시에 여러 개 들어와도 캐시 기록이 서로 지우지 않는다 (예전에는 기록이 통째로 날아가 매번 다시 받았다)"""
+        import threading
+        root = Path(tempfile.mkdtemp())
+        config.setup("tok", "o/relay", "tv1", root)
+        api = ui.Api(root)
+        api._cur_tv()
+        api.preview.mkdir(parents=True, exist_ok=True)
+        def put(k):
+            for i in range(40):
+                api._cache_put("f%d/%d.png" % (k, i), b"x" * (i + 1), t=i)
+        ts = [threading.Thread(target=put, args=(k,)) for k in range(6)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        meta = json.loads(api._meta_path().read_text(encoding="utf-8"))
+        self.assertEqual(len(meta), 240)
+        self.assertEqual(ui.Api(root)._meta_path().exists(), True)
+        # 깨진 기록 파일(예전 버전이 쓰다 만 것)은 비우지 않고 사본에서 되살린다
+        api._meta_path().write_text('{"f0/1.png": {"t"', encoding="utf-8")
+        api2 = ui.Api(root)
+        api2._cur_tv()
+        self.assertEqual(len(api2._meta()), 240)

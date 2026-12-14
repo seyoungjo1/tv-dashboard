@@ -31,6 +31,7 @@ class RelayClient(
 
     private var jobsEtag: String? = null
     private var upsEtag: String? = null
+    private var getsEtag: String? = null
 
     private fun cryptoOf(job: Job) = job.key ?: crypto
 
@@ -40,6 +41,19 @@ class RelayClient(
     fun pendingJobs(): List<Job> {
         val r = api.matchingRefs(prefix("job"), jobsEtag) ?: return emptyList()
         jobsEtag = r.second
+        return r.first.map { (branch, sha) -> Job(branch.substringAfterLast('/'), branch, sha) }
+            .filter { ID.matches(it.id) }
+            .sortedBy { it.id }
+    }
+
+    /**
+     * PC 가 TV 의 파일을 받아 가려는 읽기 작업 (relay/<tv>/get/<id>) — 업로드·삭제 줄(job)과 따로 처리한다.
+     * TV 가 파일을 GitHub 에 올리는 일은 느려서, 같은 줄에 두면 뒤에 보낸 업로드·삭제가 몇 분씩 기다렸다.
+     * 암호화 봉투(AAD)는 job 과 같다 (kind = "job").
+     */
+    fun pendingGets(): List<Job> {
+        val r = api.matchingRefs(prefix("get"), getsEtag) ?: return emptyList()
+        getsEtag = r.second
         return r.first.map { (branch, sha) -> Job(branch.substringAfterLast('/'), branch, sha) }
             .filter { ID.matches(it.id) }
             .sortedBy { it.id }

@@ -72,9 +72,12 @@ class GitHubApi(
                 })
             }
             return Resp(code, out.toByteArray(), c.getHeaderField("ETag"))
-        } finally {
-            c.disconnect()
+        } catch (e: Exception) {
+            c.disconnect()                                  // 실패한 연결만 버린다
+            throw e
         }
+        // 성공하면 끊지 않는다: 응답을 끝까지 읽고 닫았으므로 연결이 재사용된다 (예전에는 API 를 부를 때마다
+        // 새로 연결·TLS 핸드셰이크를 해, 작업 하나에 10번 가까운 호출이 그만큼 느렸다)
     }
 
     private fun json(r: Resp) = JSONObject(r.body.toString(Charsets.UTF_8))

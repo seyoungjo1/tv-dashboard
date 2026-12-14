@@ -42,16 +42,67 @@ object RelayWorker {
     @Volatile private var stateDirty = true
     private val busListener: (AppEvent) -> Unit = { if (it is AppEvent.Changed || it is AppEvent.SettingsChanged) stateDirty = true }
 
+    // 받기 줄 (PC 가 TV 파일을 받아 가는 읽기 작업 relay/<tv>/get/…): 업로드·삭제 줄과 따로 돈다
+    private val getLock = Object()
+    @Volatile private var getThread: Thread? = null
+    @Volatile private var getKicked = false
+    private var getClient: RelayClient? = null
+    private var getClientKey = ""
+    @Volatile var getStatus: String = ""
+        private set
+
     fun start(ctx: Context) {
-        if (thread?.isAlive == true) return
         val app = ctx.applicationContext
-        ChangeBus.add(busListener)
-        thread = Thread({ loop(app) }, "relay").apply { isDaemon = true; start() }
+        if (thread?.isAlive != true) {
+            ChangeBus.add(busListener)
+            thread = Thread({ loop(app) }, "relay").apply { isDaemon = true; start() }
+        }
+        if (getThread?.isAlive != true) {
+            getThread = Thread({ getLoop(app) }, "relay-get").apply { isDaemon = true; start() }
+        }
     }
 
     /** 설정이 바뀌었을 때 바로 한 번 돌게 한다 */
     fun kick() {
         synchronized(lock) { kicked = true; lock.notifyAll() }
+        synchronized(getLock) { getKicked = true; getLock.notifyAll() }
+    }
+
+    private fun getLoop(ctx: Context) {
+        while (true) {
+            var wait = 30_000L
+            try {
+                if (RelaySettings.enabled && !RelaySettings.btOnly && RelaySettings.configured) {
+                    val sig = RelaySettings.repo + "|" + RelaySettings.tv + "|" + RelaySettings.key + "|" + RelaySettings.token
+                    if (getClient == null || sig != getClientKey) {
+                        getClient = RelayClient(GitHubApi(RelaySettings.repo, RelaySettings.token), RelayCrypto(RelaySettings.key), RelaySettings.tv)
+                        getClientKey = sig
+                    }
+                    val c = getClient!!
+                    val ops = FileOps(ctx)
+                    for (job in c.pendingGets()) {
+                        getStatus = "받기 작업 처리 중 (${job.id})"
+                        process(ctx, c, ops, job, readOnly = true)
+                    }
+                    getStatus = ""
+                    wait = RelaySettings.intervalSec * 1000L
+                }
+            } catch (e: java.io.IOException) {
+                getStatus = "받기: 인터넷 연결 기다리는 중 (${e.message ?: e.javaClass.simpleName})"
+                Log.w(TAG, "get lane: network down", e)
+                getClient = null
+                wait = 15_000L
+            } catch (e: Throwable) {
+                getStatus = "받기 오류: ${e.message ?: e.javaClass.simpleName}"
+                Log.w(TAG, "get lane failed", e)
+                getClient = null
+                wait = maxOf(RelaySettings.intervalSec * 1000L, 30_000L)
+            }
+            synchronized(getLock) {
+                if (!getKicked) try { getLock.wait(wait) } catch (_: InterruptedException) {}
+                getKicked = false
+            }
+        }
     }
 
     private fun loop(ctx: Context) {
@@ -140,6 +191,7 @@ object RelayWorker {
         .apply { if (withTree) put("tree", ops.tree()) }
         .put("grants", grantsJson(ops))
         .put("bt", BtServer.json(ctx))
+        .put("caps", JSONArray().put("get-lane"))           // PC 에 알림: 받기 작업은 relay/<tv>/get/ 으로 보내면 업로드 줄과 따로 처리한다
 
     private val indexLock = Any()
 
@@ -256,7 +308,7 @@ object RelayWorker {
      * 작업 하나 처리. 시작 횟수를 먼저 적고(JobGuard), 여러 번 시작해도 끝내지 못한 작업은 실패 결과를 남기고 지운다
      * → 맨 앞 작업 하나 때문에 뒤에 보낸 작업(삭제 등)이 전부 멈추지 않는다.
      */
-    fun process(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job) {
+    fun process(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job, readOnly: Boolean = false) {
         val guard = JobGuard.of(ctx)
         val tries = guard.begin(job.id)
         if (guard.exhausted(tries)) {
@@ -272,7 +324,7 @@ object RelayWorker {
             return
         }
         try {
-            processOnce(ctx, c, ops, job)
+            processOnce(ctx, c, ops, job, readOnly)
             guard.done(job.id)
         } catch (e: Throwable) {
             guard.failed(job.id, e)
@@ -280,7 +332,7 @@ object RelayWorker {
         }
     }
 
-    private fun processOnce(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job) {
+    private fun processOnce(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job, readOnly: Boolean = false) {
         val (manifest, files) = try {
             c.open(job)
         } catch (e: SecurityException) {
@@ -293,6 +345,14 @@ object RelayWorker {
         val attachments = ArrayList<Pair<JSONObject, File>>()
         var allOk = true
         val list = manifest.optJSONArray("ops") ?: JSONArray()
+        if (readOnly && !ReadLane.onlyReads(list)) {
+            // 받기 줄에는 읽기만 — 바꾸는 작업은 업로드 줄(job)로 보내야 순서가 지켜진다
+            c.writeResult(job.id, JSONObject().put("v", 1).put("id", job.id).put("ok", false).put("time", System.currentTimeMillis())
+                .put("results", JSONArray().put(JSONObject().put("op", "job").put("path", "").put("ok", false).put("status", 400)
+                    .put("error", "받기 줄(get)에는 읽기 작업만 보낼 수 있습니다"))))
+            c.deleteJob(job)
+            return
+        }
         for (i in 0 until list.length()) {
             val op = list.getJSONObject(i)
             val r = JSONObject().put("op", op.optString("op")).put("path", op.optString("path"))
@@ -322,8 +382,8 @@ object RelayWorker {
             attachments.forEach { it.second.takeIf { f -> f.name.startsWith("get-") }?.delete() }
         }
         c.deleteJob(job)
-        stateDirty = true
-        Log.i(TAG, "job ${job.id} done ok=$allOk (${list.length()} ops)")
+        if (!readOnly) stateDirty = true
+        Log.i(TAG, "job ${job.id} done ok=$allOk (${list.length()} ops${if (readOnly) ", 받기 줄" else ""})")
     }
 
     private fun runOp(

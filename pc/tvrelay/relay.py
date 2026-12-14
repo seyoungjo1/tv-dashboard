@@ -60,6 +60,9 @@ class Job:
         return sum(len(c) for c in self.chunks)
 
 
+LANES = ("job", "get")                # 업로드·삭제 줄 · 받기 줄(읽기만 — TV 가 파일을 GitHub 에 올리는 느린 일)
+
+
 class Relay:
     def __init__(self, cfg: RelayConfig, gh: GitHub | None = None):
         self.cfg = cfg
@@ -74,7 +77,10 @@ class Relay:
         return "relay/%s/%s" % (self.tv, kind) + ("/" + id_ if id_ else "")
 
     # ── 보내기 ──
-    def submit(self, job: Job, progress: Callable[[int, int], None] | None = None) -> str:
+    def submit(self, job: Job, progress: Callable[[int, int], None] | None = None, lane: str = "job") -> str:
+        """lane: "job" = 업로드·삭제 줄 (보낸 순서대로) · "get" = 받기 줄 (읽기만, TV 앱 1.11.4 부터 — 업로드 줄과 따로 처리)"""
+        if lane not in LANES:
+            raise ValueError("알 수 없는 줄: %s" % lane)
         id_ = new_id()
         files: dict[str, bytes] = {}
         total = len(job.chunks)
@@ -86,14 +92,23 @@ class Relay:
         manifest = {"v": 1, "id": id_, "created": int(time.time() * 1000), "ops": job.ops}
         files["m"] = self.box.seal(json.dumps(manifest, ensure_ascii=False).encode("utf-8"), aad(self.tv, "job", id_, "m"))
         sha = self.gh.create_orphan_commit(files, "job")
-        self.gh.create_branch(self._branch("job", id_), sha)
+        self.gh.create_branch(self._branch(lane, id_), sha)
         return id_
 
     def cancel(self, id_: str) -> None:
-        self.gh.delete_branch(self._branch("job", id_))
+        for lane in LANES:
+            if lane == "job" or self.gh.ref_sha(self._branch(lane, id_)):
+                try:
+                    self.gh.delete_branch(self._branch(lane, id_))
+                except Exception:
+                    if lane == "job":
+                        raise
 
-    def pending(self) -> list[str]:
-        return [b.rsplit("/", 1)[-1] for b, _ in self.gh.matching(self._branch("job") + "/")]
+    def pending(self, lanes: tuple[str, ...] = ("job",)) -> list[str]:
+        out: list[str] = []
+        for lane in lanes:
+            out += [b.rsplit("/", 1)[-1] for b, _ in self.gh.matching(self._branch(lane) + "/")]
+        return sorted(out)
 
     # ── 결과 ──
     def finished(self, max_age: float = 3.0) -> set[str]:
