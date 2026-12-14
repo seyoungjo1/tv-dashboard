@@ -1,0 +1,20 @@
+name: probe relay api (temporary)
+on:
+  push:
+    branches: ["claude/gifted-ramanujan-2avgiw"]
+    paths: [".github/workflows/probe-relay.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          R=seyoungjo1/tv-dashboard-relay
+          H=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -H "User-Agent: tv-dashboard-relay" -H "Authorization: Bearer ${{ github.token }}")
+          for p in "git/matching-refs/heads/relay/osan1/job/" "git/matching-refs/heads/relay/osan1/job" "git/matching-refs/heads/relay/osan1/get/" "git/matching-refs/heads/relay/osan1/up/" "git/matching-refs/heads/relay/osan1/res/"; do
+            echo "== $p"; curl -s -o /tmp/o -w "%{http_code}\n" "${H[@]}" "https://api.github.com/repos/$R/$p"; head -c 400 /tmp/o; echo
+          done
+          C=$(curl -s "${H[@]}" "https://api.github.com/repos/$R/git/ref/heads/relay/osan1/job/1797223839470-1ddc9efe260f" | jq -r .object.sha); echo "commit $C"
+          curl -s -o /tmp/o -w "commit %{http_code}\n" "${H[@]}" "https://api.github.com/repos/$R/git/commits/$C"; T=$(jq -r .tree.sha /tmp/o)
+          curl -s -o /tmp/o -w "tree %{http_code}\n" "${H[@]}" "https://api.github.com/repos/$R/git/trees/$T"; cat /tmp/o | head -c 600; echo
+          B=$(jq -r '.tree[]|select(.path=="m")|.sha' /tmp/o)
+          curl -s -o /tmp/o -w "blob raw %{http_code} %{size_download}\n" -H "Accept: application/vnd.github.raw+json" -H "Authorization: Bearer ${{ github.token }}" "https://api.github.com/repos/$R/git/blobs/$B"
