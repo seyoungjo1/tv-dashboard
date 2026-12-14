@@ -734,14 +734,39 @@ class Api:
             return True                                    # 방금 올려 둔 내용(TV 가 아직 안 받음)이 가장 새것
         if not e or not c or not self._cache_file(rel).is_file():
             return False
+        h = str(e.get("h") or "").lower()
+        if h and c.get("h"):                               # TV 목록의 버전(해시)과 같으면 그대로 — 바뀐 것만 다시 받는다
+            return c["h"] == h
         if c.get("t") is not None and c.get("t") == e.get("t"):
             return True
         return bool(c.get("local")) and c.get("s") == e.get("s")
+
+    def _fill_from_backup(self, need: list[str]) -> list[str]:
+        """미리보기에 필요한데 캐시에 없는 파일 중, 이 PC 의 백업(tv-backup)에 TV 목록과 같은 버전(해시)이 있는 것은
+        백업에서 캐시로 옮긴다. 돌려주는 값: 그래도 TV 에서 받아야 하는 것"""
+        tv = self._cur_tv()
+        rest: list[str] = []
+        for p in need:
+            e = self.tree.get(p) or {}
+            h = str(e.get("h") or "").lower()
+            f = backup.path_of(self.root, tv, p)
+            try:
+                if h and f is not None and f.is_file() and f.stat().st_size == int(e.get("s", -1)) \
+                        and f.stat().st_size <= self.PREVIEW_FILE_MAX and backup.sha(f) == h:
+                    self._cache_put(p, f.read_bytes(), t=e.get("t"))
+                    continue
+            except (OSError, ValueError):
+                pass
+            rest.append(p)
+        if len(rest) < len(need):
+            echo("미리보기: PC 백업에 같은 버전이 있는 %d개는 TV 에 묻지 않고 바로 씀" % (len(need) - len(rest)))
+        return rest
 
     def request_preview(self, body: dict[str, Any]) -> dict[str, Any]:
         paths = [str(p) for p in body.get("paths") or [] if str(p) in self.tree and not self.tree[str(p)].get("d")]
         meta = self._meta()
         need = [p for p in paths if not self._cache_ok(p, meta)]
+        need = self._fill_from_backup(need)                 # PC 백업에 같은 버전이 있으면 TV 에 묻지 않는다
         total = sum(int(self.tree[p].get("s") or 0) for p in need)
         if total > 200 * 1024 * 1024:
             raise ValueError("미리보기로 받기에는 너무 큽니다 (%.0f MB). 필요한 파일만 '다운로드' 하세요." % (total / 1048576))

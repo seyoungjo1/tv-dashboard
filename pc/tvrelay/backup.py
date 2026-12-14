@@ -42,6 +42,11 @@ def _safe(root: Path, tv: str, rel: str) -> Path | None:
     return _files(root, tv).joinpath(*parts)
 
 
+def path_of(root: Path, tv: str, rel: str) -> Path | None:
+    """백업 안의 그 파일 위치 (없을 수도 있음)"""
+    return _safe(root, tv, rel)
+
+
 def _meta_path(root: Path, tv: str) -> Path:
     return _base(root, tv) / "backup.json"
 

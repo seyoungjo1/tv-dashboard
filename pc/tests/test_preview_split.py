@@ -1,18 +1,73 @@
 """미리보기(GitHub): 큰 파일은 받지 않고, 작업 하나는 작게 — 한 작업이 TV 에서 막혀 뒤 작업(삭제 등)이 멈추지 않게"""
+import hashlib
+import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
-from tvrelay import config, ui
-from tvrelay.crypto import Box
+from tvrelay import backup, config, ui
+from tvrelay.crypto import Box, aad
 from tvrelay.github import GitHub
 
 from .fake_github import FakeGitHub
 from .test_groups_flow import publish_state
 
 
+def publish_state_h(gh, box, tv, store, t=1000):
+    """TV 처럼 파일마다 버전(h = SHA-256)·수정 시각(t)을 실어 상태를 올린다"""
+    tree = [{"p": p, "s": len(b), "t": t, "h": hashlib.sha256(b).hexdigest()} for p, b in store.items()]
+    m = box.seal(json.dumps({"v": 1, "time": int(time.time() * 1000), "tree": tree}).encode(), aad(tv, "state", "state", "m"))
+    if gh.ref_sha("relay/%s/state" % tv):
+        gh.delete_branch("relay/%s/state" % tv)
+    gh.create_branch("relay/%s/state" % tv, gh.create_orphan_commit({"m": m}, "state"))
+
+
 class PreviewSplitTest(unittest.TestCase):
+    def test_only_changed_files_are_requested(self):
+        fake = FakeGitHub()
+        old = os.environ.get("TVRELAY_GITHUB_API")
+        os.environ["TVRELAY_GITHUB_API"] = fake.base
+        try:
+            root = Path(tempfile.mkdtemp())
+            cfg = config.setup("tok", "o/relay", "tv1", root)
+            gh = GitHub(cfg.repo, cfg.token, base=fake.base)
+            box = Box(cfg.key)
+            store = {"a/icon.png": b"icon-a", "b/icon.png": b"icon-b", "b/index.html": b"<h1>b</h1>"}
+            backup.record_put(root, "tv1", "a/icon.png", b"icon-a")          # PC 가 올린 것은 백업에 있다
+            backup.record_put(root, "tv1", "b/icon.png", b"old-icon-b")      # 백업은 예전 버전
+            publish_state_h(gh, box, "tv1", store)
+            api = ui.Api(root)
+            api.state()
+            r = api.request_preview({"paths": list(store)})
+            asked = [p for id_ in r["ids"] for p in api.preview_jobs[id_]]
+            self.assertEqual(sorted(asked), ["b/icon.png", "b/index.html"])   # 백업과 같은 a/icon.png 는 묻지 않음
+            # TV 가 보내 준 것처럼 캐시에 넣고, 이후 TV 의 수정 시각만 바뀌어도(내용 같음) 다시 묻지 않는다
+            for p in asked:
+                api._cache_put(p, store[p], t=1000)
+            for id_ in r["ids"]:
+                api.preview_jobs.pop(id_, None)
+            api.pending_paths.clear()
+            for b in gh.matching("relay/tv1/job/"):
+                gh.delete_branch(b[0])
+            publish_state_h(gh, box, "tv1", store, t=2000)
+            api.state()
+            self.assertEqual(api.request_preview({"paths": list(store)}), {"ready": True})
+            self.assertEqual(gh.matching("relay/tv1/job/"), [])
+            # 내용이 바뀐 파일만 다시 묻는다
+            store["b/index.html"] = b"<h1>b2</h1>"
+            publish_state_h(gh, box, "tv1", store, t=2000)
+            api.state()
+            r = api.request_preview({"paths": list(store)})
+            self.assertEqual([p for id_ in r["ids"] for p in api.preview_jobs[id_]], ["b/index.html"])
+        finally:
+            if old is None:
+                os.environ.pop("TVRELAY_GITHUB_API", None)
+            else:
+                os.environ["TVRELAY_GITHUB_API"] = old
+            fake.close()
+
     def test_split_and_skip_big(self):
         fake = FakeGitHub()
         old = os.environ.get("TVRELAY_GITHUB_API")
