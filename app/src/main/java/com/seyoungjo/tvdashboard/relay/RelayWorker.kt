@@ -47,6 +47,7 @@ object RelayWorker {
     private var lanesKey = ""
     private var bell: FireBell? = null
     private val grantClients = HashMap<String, Pair<String, RelayClient>>()   // 직원 도구 gid → (키, 그 도구 상자의 클라이언트)
+    private val grantBells = HashMap<String, Pair<String, FireBell>>()        // 직원 도구 gid → (키, 그 도구 상자의 종)
     // 상태가 바뀐 횟수 — 저장소마다 어디까지 올렸는지 따로 기억한다 (예전 stateDirty 하나로는 두 곳에 올릴 수 없었다)
     private val stateGen = java.util.concurrent.atomic.AtomicLong(1)
     private fun markDirty() { stateGen.incrementAndGet() }
@@ -99,6 +100,7 @@ object RelayWorker {
         val sig = settingsKey()
         if (sig != lanesKey) {
             bell?.stop(); bell = null
+            stopGrantBells()
             lanes = makeLanes(withBell = true)
             lanesKey = sig
             synchronized(grantClients) { grantClients.clear() }
@@ -284,6 +286,7 @@ object RelayWorker {
             // 직원 업로드 도구: 예전 도구는 이 저장소의 up 줄로, Firebase 도구는 도구마다 그 도구 전용 상자로 보낸다
             val ups = ArrayList<Pair<RelayClient, RelayClient.Job>>()
             for (up in c.pendingUploads()) ups += c to up
+            if (c.api is FireStore) syncGrantBells()
             if (c.api is FireStore) for (g in GrantStore.all().values) {
                 val gc = grantClient(g.gid, g.key) ?: continue
                 try { for (up in gc.pendingUploads()) ups += gc to up } catch (e: java.io.IOException) { netErr = e; break }
@@ -316,6 +319,33 @@ object RelayWorker {
             }
         }
         return failed
+    }
+
+    /**
+     * 직원 도구 상자마다 종을 듣는다 → 직원이 올리면 관리자 작업처럼 바로 깬다 (없으면 주기 확인 30초를 기다림).
+     * 발급·폐기로 도구가 바뀌면 종도 맞춘다. 종 하나 = Realtime DB 연결 하나 (무료 동시 연결 100개).
+     */
+    private fun syncGrantBells() {
+        if (bell == null) return                            // 관리자 종이 없으면(시험·GitHub 만) 주기 확인으로
+        val grants = GrantStore.all()
+        synchronized(grantBells) {
+            val iter = grantBells.entries.iterator()
+            while (iter.hasNext()) {
+                val (gid, kb) = iter.next().let { e -> e.key to e.value }
+                if (grants[gid]?.key != kb.first) { kb.second.stop(); iter.remove() }
+            }
+            for (g in grants.values) if (g.gid !in grantBells) {
+                try {
+                    val box = FireStore.boxOf(g.key)
+                    grantBells[g.gid] = g.key to FireBell(box, FireStore.tvKey(RelaySettings.tv), FireConfig.ep()) { kick() }.start()
+                } catch (e: Exception) { Log.w(TAG, "grant bell ${g.gid}", e) }
+            }
+        }
+    }
+
+    private fun stopGrantBells() = synchronized(grantBells) {
+        grantBells.values.forEach { it.second.stop() }
+        grantBells.clear()
     }
 
     /** Firebase 직원 도구 상자 (그 도구 키에서 만든 상자 — 관리자 상자와 다르다) */

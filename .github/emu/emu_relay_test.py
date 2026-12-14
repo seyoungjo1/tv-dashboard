@@ -193,7 +193,9 @@ def main() -> None:
     t = time.time()
     gst.create_branch("relay/emu/up/%s/%s" % (g["gid"], uid), gst.create_orphan_commit_of_blobs(blobs, "up"))
     cid = wait(lambda: gst.ref_sha("relay/emu/res/" + uid), 120, 1)
-    check(bool(cid), "직원 도구 업로드에 TV 가 답함 (도구 상자, %.1f초)" % (time.time() - t))
+    gdt = time.time() - t
+    check(bool(cid), "직원 도구 업로드에 TV 가 답함 (도구 상자, %.1f초)" % gdt)
+    check(gdt < 15, "직원 도구도 종으로 바로 깸 — 15초 안 (%.1f초)" % gdt)
     if cid:
         res = json.loads(gb.open(gst.blob(gst.commit_files(cid)["m"]), aad("emu", "res", uid, "m")))
         check(bool(res.get("ok")), "직원 도구 업로드 성공")
