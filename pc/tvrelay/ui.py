@@ -455,6 +455,17 @@ class Api:
         except OSError:
             pass
 
+    def sweep_relay(self) -> int:
+        """하루 지난 중계 브랜치 지우기 (모든 TV 이름) — 돌려주는 값: 지운 수"""
+        try:
+            if self.bt_only():
+                return 0
+            gh = self.relay().gh
+        except (ValueError, config.ConfigError):            # 아직 연결 전
+            return 0
+        from .relay import sweep
+        return len(sweep(gh))
+
     def collect_previews(self) -> int:
         """TV 가 올린 미리보기 결과를 화면과 상관없이 가져와 캐시에 넣는다 (화면이 기다리다 포기했거나 다른 폴더로 가도).
         안 가져가면 결과가 GitHub 에 남고, 다음에 같은 파일을 또 요청하게 된다. 돌려주는 값: 가져온 작업 수"""
@@ -2072,6 +2083,18 @@ def serve(root: Path, port: int = 8790, open_browser: bool = True) -> int:
             except Exception as e:
                 echo("미리보기 결과 확인 실패: %s" % e)
     threading.Thread(target=collector, daemon=True).start()
+
+    def sweeper() -> None:                                  # 중계 레포 청소: 하루 지난 브랜치는 모두 지운다 (30분마다, 시작 1분 뒤 처음)
+        time.sleep(60)
+        while SERVER[0] is srv:
+            try:
+                n = api.sweep_relay()
+                if n:
+                    echo("중계 레포 청소: 하루 지난 브랜치 %d개를 지웠습니다" % n)
+            except Exception as e:
+                echo("중계 레포 청소 실패: %s" % e)
+            time.sleep(1800)
+    threading.Thread(target=sweeper, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

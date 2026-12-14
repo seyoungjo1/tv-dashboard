@@ -21,6 +21,10 @@ class FakeGitHub:
         self.base = "http://127.0.0.1:%d" % srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
+    def now(self) -> str:
+        import time
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(getattr(self, "clock", None) or time.time()))
+
     def close(self) -> None:
         self.server.shutdown()
 
@@ -79,7 +83,7 @@ class FakeGitHub:
                         return self._send(201, {"sha": sha})
                     if p == "git/commits" and method == "POST":
                         sha = fake._sha("commit", json.dumps(body, sort_keys=True).encode() + str(len(fake.objects)).encode())
-                        fake.objects[sha] = {"tree": body["tree"]}
+                        fake.objects[sha] = {"tree": body["tree"], "date": fake.now()}
                         return self._send(201, {"sha": sha})
                     if p == "git/refs" and method == "POST":
                         ref = body["ref"][len("refs/heads/"):]
@@ -106,7 +110,7 @@ class FakeGitHub:
                         return self._send(204)
                     if p.startswith("git/commits/") and method == "GET":
                         c = fake.objects.get(p[len("git/commits/"):])
-                        return self._send(200, {"tree": {"sha": c["tree"]}}) if c else self._send(404, {})
+                        return self._send(200, {"tree": {"sha": c["tree"]}, "committer": {"date": c.get("date")}}) if c else self._send(404, {})
                     if p.startswith("git/trees/") and method == "GET":
                         t = fake.objects.get(p[len("git/trees/"):])
                         if t is None:
