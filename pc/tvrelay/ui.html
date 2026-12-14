@@ -159,7 +159,7 @@
   #toast.bad { background:var(--danger); }
   #toast { white-space:pre-line; }
   .job { padding:7px 12px; border-bottom:1px solid #f0f2f5; display:flex; gap:8px; justify-content:space-between; }
-  .st.wait { color:#5d7a99; } .st.ok { color:var(--ok); } .st.bad { color:var(--danger); }
+  .st.wait { color:#5d7a99; } .st.ok { color:var(--ok); } .st.bad { color:var(--danger); } .st.cancel { color:var(--dim); }
   #pwModal { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; z-index:50; }
   #pwModal.hidden { display:none; }
   #pwModal .box { background:#fff; border-radius:12px; padding:22px 24px; width:min(480px, calc(100vw - 32px)); box-shadow:0 10px 40px rgba(0,0,0,.3); }
@@ -380,7 +380,8 @@
   <div class="dhead">
     <button type="button" class="dt on" data-dt="jobs">전송 결과 <span class="pill off hidden" id="jobsBadge" style="font-size:11px;padding:1px 7px"></span></button>
     <button type="button" class="dt" data-dt="log">기록</button>
-    <span class="hint" id="dockHint" style="flex:1;padding-left:8px">보냄 = TV 가 아직 가져가지 않음(꺼져 있으면 켜질 때 반영) · 반영됨 = 적용 완료 · 실패 = 적용 못 함</span>
+    <span class="hint" id="dockHint" style="flex:1;padding-left:8px">보냄 = TV 가 아직 가져가지 않음(꺼져 있으면 켜질 때 반영) · 반영됨 = 적용 완료 · 실패 = 적용 못 함 · 취소됨 = 업로드 초기화로 지움</span>
+    <button type="button" class="secondary" id="jobsReset" style="padding:4px 10px;font-size:12px" title="TV 가 아직 가져가지 않은 작업(보냄)을 GitHub 우편함에서 모두 지웁니다. 앞 작업이 막혀 뒤에 보낸 것이 반영되지 않을 때 쓰세요">업로드 초기화</button>
     <button type="button" class="icon" id="dockToggle" title="접기/펴기">▾</button>
   </div>
   <div class="dbody" id="dockJobs"><div id="jobsList" class="hint">아직 없습니다.</div></div>
@@ -1909,9 +1910,11 @@
     const j = jobs.find(x => x.id === id);
     for (let i = 0; i < 400; i++) {
       await new Promise(r => setTimeout(r, 3000));
+      if (j && j.st === 'cancel') return;                 // [업로드 초기화]로 지운 작업
       try {
         const r = await api('GET', '/api/result?id=' + encodeURIComponent(id));
         if (r.pending) continue;
+        if (j && j.st === 'cancel') return;
         const fails = (r.results || []).filter(x => !x.ok);
         if (!j) return;
         j.st = r.ok ? 'ok' : 'bad'; j.done = Date.now();
@@ -1928,7 +1931,7 @@
   }
   function renderJobs() {
     const tm = (t) => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const html = jobs.map(j => `<div class="job"><span>${esc(j.desc)} <span class="hint">${tm(j.at)}</span><br><span class="hint">${esc(j.note)}</span></span><span class="st ${j.st}">${j.st === 'wait' ? '보냄' : j.st === 'ok' ? '반영됨' : '실패'}</span></div>`).join('');
+    const html = jobs.map(j => `<div class="job"><span>${esc(j.desc)} <span class="hint">${tm(j.at)}</span><br><span class="hint">${esc(j.note)}</span></span><span class="st ${j.st}">${j.st === 'wait' ? '보냄' : j.st === 'ok' ? '반영됨' : j.st === 'cancel' ? '취소됨' : '실패'}</span></div>`).join('');
     $('#jobsList').innerHTML = html || '아직 없습니다.';
     const bad = jobs.filter(j => j.unseen).length;
     $('#jobsBadge').textContent = bad ? '실패 ' + bad : ''; $('#jobsBadge').classList.toggle('hidden', !bad);
@@ -1948,6 +1951,27 @@
   }
   document.querySelectorAll('#dock .dt').forEach(b => b.onclick = () => { dockTab(b.dataset.dt); dockOpen(true); });
   $('#dockToggle').onclick = () => dockOpen($('#dock').classList.contains('collapsed'));
+  // [업로드 초기화] TV 가 아직 가져가지 않은 작업을 우편함에서 모두 지운다 — 맨 앞 작업이 TV 에서 계속 실패하면 뒤 작업이 전부 멈추므로
+  $('#jobsReset').onclick = async () => {
+    const n = jobs.filter(j => j.st === 'wait').length;
+    if (!confirm('업로드 초기화\n\nTV 가 아직 가져가지 않은 작업(보냄)을 GitHub 우편함에서 모두 지웁니다' +
+                 (n ? ` (이 화면에 '보냄' ${n}개)` : '') + '.\n그룹으로 같이 받는 TV 의 작업도 같이 지웁니다.\n\n' +
+                 '앞 작업이 막혀 뒤에 보낸 것이 반영되지 않을 때 쓰세요.\n지운 작업은 TV 에 반영되지 않으니, 필요한 것은 초기화 뒤 다시 보내 주세요.\n\n초기화할까요?')) return;
+    const b = $('#jobsReset'); b.disabled = true;
+    try {
+      const r = await api('POST', '/api/jobs/reset', { group: true });
+      const now = Date.now();
+      jobs.forEach(j => { if (j.st === 'wait') { j.st = 'cancel'; j.done = now; j.note = '업로드 초기화로 지움 — TV 에 반영되지 않음 (필요하면 다시 보내세요)'; } });
+      const per = Object.entries(r.tvs || {}).map(([t, c]) => `${t} ${c}개`).join(', ');
+      const errs = Object.entries(r.errors || {}).map(([t, e]) => `${t}: ${e}`).join(' · ');
+      jobs.unshift({ id: 'skip-' + now, at: now, desc: '업로드 초기화', st: errs ? 'bad' : 'ok',
+                     note: `우편함에서 지운 작업 ${r.removed}개` + (per ? ` (${per})` : '') + (errs ? ' · 실패: ' + errs : '') + ' — TV 가 다음 확인 때 다시 정상으로 돌아옵니다' });
+      renderJobs(); dockTab('jobs'); dockOpen(true);
+      toast(`업로드 초기화 — 지운 작업 ${r.removed}개` + (errs ? ' (일부 실패)' : ''), !!errs);
+      pb.dataset.for = '\u0000'; setTimeout(() => loadState(), 1500);
+    } catch (e) { alert(e.message); }
+    finally { b.disabled = false; }
+  };
   try { if (localStorage.getItem('dockClosed')) dockOpen(false); } catch (_) {}
   async function loadLog() { try { $('#log').textContent = (await api('GET', '/api/log')).lines.join('\n'); } catch (_) {} }
 

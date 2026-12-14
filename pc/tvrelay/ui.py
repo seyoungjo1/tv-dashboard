@@ -10,6 +10,7 @@
   GET  /api/download?f=  내려받은 파일
   GET  /api/pending      TV 가 아직 가져가지 않은 작업
   POST /api/cancel       {id} 아직 안 가져간 작업 취소
+  POST /api/jobs/reset   [업로드 초기화] 아직 안 가져간 작업 모두 지우기 (그룹으로 같이 받는 TV 포함)
   POST /api/update       프로그램 업데이트 확인·적용
   POST /api/pair         {code} → TV 화면의 연결 코드로 TV 연결 (TV 에서는 설정할 것 없음)
   GET  /api/pairdone?branch=  TV 가 연결 정보를 가져갔는가
@@ -1424,6 +1425,59 @@ class Api:
         r["from"] = src
         return r
 
+    def reset_jobs(self, body: dict[str, Any]) -> dict[str, Any]:
+        """[업로드 초기화] TV 가 아직 가져가지 않은 작업을 모두 지운다 (지금 TV + 그룹으로 같이 받는 TV).
+        맨 앞 작업 하나가 TV 에서 계속 실패하면 TV 가 그 자리에서 멈춰 뒤 작업이 하나도 반영되지 않는다 — 그때 우편함을 비운다.
+        돌려주는 값: {removed: 지운 수, tvs: {TV: 지운 수}, ids: [지금 TV 에서 지운 작업 id], errors: {TV: 오류}}"""
+        cfg = self._ensure_tv()
+        tvs = [cfg.tv]
+        if body.get("group", True):
+            g = groups.group_of_main(groups.load(self.root), cfg.tv)
+            tvs += [f for f in (g["followers"] if g else []) if f not in tvs]
+        counts: dict[str, int] = {}
+        errors: dict[str, str] = {}
+        ids: list[str] = []
+        for tv in tvs:
+            try:
+                if cfg.bt_only:
+                    gone = outbox.ids(self.root, tv)
+                    for qid in gone:
+                        outbox.cancel(self.root, tv, qid)
+                else:
+                    r = self.relay() if tv == cfg.tv else Relay(cfg.with_tv(tv))
+                    gone = r.pending()
+                    for id_ in gone:
+                        r.cancel(id_)
+                counts[tv] = len(gone)
+                if tv == cfg.tv:
+                    ids = [str(i) for i in gone]
+            except Exception as e:
+                errors[tv] = str(e)
+        # 이 PC 의 '보냈지만 TV 가 아직 안 받음' 기록도 비운다 → 같은 파일을 다시 올리면 건너뛰지 않고 보낸다
+        with self.lock:
+            vers = versions.load(self.root, cfg.tv)
+            for p, q in self.queued.items():
+                v = vers.get(p)
+                if v and v.get("h") == q.get("h") and str((self.tree.get(p) or {}).get("h") or "").lower() != q.get("h"):
+                    vers.pop(p, None)
+            versions.save(self.root, vers, cfg.tv)
+            self.queued = {}
+            self._save_queued()
+            self.recent = {}
+            gone_ids = set(ids)
+            for id_ in [i for i in self.preview_jobs if i in gone_ids]:      # 미리보기 받기 작업도 지웠으면 다시 받을 수 있게
+                for p in self.preview_jobs.pop(id_, []):
+                    if self.pending_paths.get(p) == id_:
+                        self.pending_paths.pop(p, None)
+        self._state_at = 0.0                                # 다음 상태 확인은 바로
+        total = sum(counts.values())
+        echo("업로드 초기화: TV 가 아직 가져가지 않은 작업 %d개를 지웠습니다 (%s)%s" % (
+            total, ", ".join("%s %d개" % (t, n) for t, n in counts.items()) or "-",
+            "".join(" · %s 실패: %s" % (t, e) for t, e in errors.items())))
+        if errors and not counts:
+            raise ValueError("업로드 초기화 실패 — " + " · ".join("%s: %s" % (t, e) for t, e in errors.items()))
+        return {"ok": True, "removed": total, "tvs": counts, "ids": ids, "errors": errors}
+
     def result(self, id_: str) -> dict[str, Any]:
         if id_ in self.preview_done:
             return {"ok": True, "results": [], "cached": True}
@@ -1540,6 +1594,8 @@ class Api:
                 self.relay().cancel(str(body.get("id", "")))
             self._settle_queued(str(body.get("id", "")))
             return 200, {"ok": True}
+        if method == "POST" and path == "/api/jobs/reset":
+            return 200, self.reset_jobs(body or {})
         if method == "POST" and path == "/api/update":
             return 200, self.do_update()
         if method == "POST" and path == "/api/restart":
