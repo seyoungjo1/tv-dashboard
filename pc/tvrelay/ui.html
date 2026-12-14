@@ -1763,11 +1763,11 @@
   }
 
   /** 미리보기 파일이 PC 에 없으면 TV 에서 받아 온다 (TV 확인 주기만큼 걸림). alive() 가 false 가 되면 그만 기다린다 */
-  async function ensure(paths, alive, say) {
+  async function ensure(paths, alive, say, extra) {
     try {
-      const r = await api('POST', '/api/preview', { paths });
+      const r = await api('POST', '/api/preview', { paths, ...(extra || {}) });
       if (r.ready) return true;
-      say(`TV 에서 파일 ${r.count}개를 받는 중… (보통 10~20초)`);
+      say(`TV 에서 바뀐 파일 ${r.count}개를 받는 중…`);
       const waiting = new Set(r.ids);
       for (let i = 0; i < 100 && waiting.size; i++) {
         await new Promise(res => setTimeout(res, 3000));
@@ -1804,10 +1804,12 @@
     if (!items.find(i => i.folder === tvFolder)) tvFolder = items[0]?.folder ?? null;
     $('#tvTitle').textContent = tvTitleText();
     const content = $('#tvContent');
-    const side = (iconsReady) => items.map((it, n) => `<div class="tvi ${it.folder === tvFolder ? 'sel' : ''}" draggable="true" title="끌어서 순서 바꾸기" data-tvf="${esc(it.folder)}"><div class="b">${it.image && iconsReady ? `<img src="${prevUrl(it.image)}">` : esc((it.title || '?').slice(0, 1))}</div><span>${esc(it.title)}</span></div>`).join('') + '<div class="tvidle" title="TV 에서 누르면 바로 대기화면(화면보호기) — 여기서 누르면 화면보호기 미리보기">▶<br>대기화면</div><div class="tvset">⚙<br>설정</div>';
-    $('#tvSide').innerHTML = side(false);
+    // 미리보기: PC 에 같은 버전(받아 둔 것 · 백업)이 있으면 그대로, 바뀐 것만 TV 에서 받는다.
+    // GitHub 로는 작은 파일만 저절로 받는다 — 큰 파일은 TV 가 올리는 데 오래 걸려 그동안 삭제·올리기가 줄을 서므로 눌렀을 때만.
+    const side = (missing) => items.map((it, n) => `<div class="tvi ${it.folder === tvFolder ? 'sel' : ''}" draggable="true" title="끌어서 순서 바꾸기" data-tvf="${esc(it.folder)}"><div class="b">${it.image && missing && !missing.has(it.image) ? `<img src="${prevUrl(it.image)}">` : esc((it.title || '?').slice(0, 1))}</div><span>${esc(it.title)}</span></div>`).join('') + '<div class="tvidle" title="TV 에서 누르면 바로 대기화면(화면보호기) — 여기서 누르면 화면보호기 미리보기">▶<br>대기화면</div><div class="tvset">⚙<br>설정</div>';
+    $('#tvSide').innerHTML = side(null);
     $('#tvInfo').textContent = tvFolder ? `메뉴 ${items.length}개 · ${tvFolder}` : '';
-    if (!fresh && content.dataset.for === tvFolder) { $('#tvSide').innerHTML = side(true); return; }
+    if (!fresh && content.dataset.for === tvFolder && tvMissing) { $('#tvSide').innerHTML = side(tvMissing); return; }
     content.dataset.for = tvFolder ?? '';
     const seq = ++tvSeq;
     const cur = items.find(i => i.folder === tvFolder);
@@ -1815,13 +1817,32 @@
     const need = items.filter(i => i.image).map(i => i.image).concat(logo ? ['logo.png'] : []);
     if (cur && cur.index) need.push(...entries().filter(x => !x.d && x.p.startsWith(cur.folder + '/')).map(x => x.p));
     if (!items.length) { content.innerHTML = '<div class="empty">표시할 자료가 없습니다<br><br>왼쪽 폴더 창에 폴더를 만들고 index.html 을 올리세요</div>'; return; }
-    const say = (t) => { if (seq === tvSeq) content.innerHTML = `<div class="empty">${esc(t)}</div>`; };
-    if (!await ensure([...new Set(need)], () => seq === tvSeq, say)) return;
-    $('#tvSide').innerHTML = side(true);
-    $('#tvLogo').src = logo ? prevUrl('logo.png') + '?t=' + logo.t : '/static/logo.png';
+    const paths = [...new Set(need)];
+    let r;
+    try { r = await api('POST', '/api/preview', { paths, auto: true }); } catch (e) { r = { missing: need }; }
+    if (seq !== tvSeq) return;
+    if (r.ids) {                                               // 바뀐 작은 파일을 받는 중 → 끝나면 다시 확인
+      const say = (t) => { if (seq === tvSeq) content.innerHTML = `<div class="empty">${esc(t)}</div>`; };
+      if (!await ensure(paths, () => seq === tvSeq, say, { auto: true })) return;
+      try { r = await api('POST', '/api/preview', { paths, auto: true }); } catch (e) { r = { missing: need }; }
+      if (seq !== tvSeq) return;
+    }
+    const missing = tvMissing = new Set(r.ready ? [] : (r.missing || []));
+    $('#tvSide').innerHTML = side(missing);
+    $('#tvLogo').src = logo && !missing.has('logo.png') ? prevUrl('logo.png') + '?t=' + logo.t : '/static/logo.png';
+    const curMiss = cur && cur.index ? [...missing].filter(p => p.startsWith(cur.folder + '/')) : [];
+    if (cur && cur.index && curMiss.length) {
+      content.innerHTML = `<div class="empty">「${esc(cur.title)}」 미리보기 파일 ${curMiss.length}개가 이 PC 에 없습니다<br><span class="hint">큰 파일은 TV 가 GitHub 에 올리는 데 오래 걸려(그동안 다른 작업이 기다림) 저절로 받지 않습니다</span><br><br><button type="button" id="tvFetch">TV 에서 받아 보기 (${missing.size}개)</button></div>`;
+      $('#tvFetch').onclick = async () => {
+        const say = (t) => { if (seq === tvSeq) content.innerHTML = `<div class="empty">${esc(t)}</div>`; };
+        if (await ensure([...missing], () => seq === tvSeq, say)) renderTv(true);
+      };
+      return;
+    }
     content.innerHTML = cur.index ? `<iframe src="${prevUrl(cur.folder + '/' + cur.index)}?t=${Date.now()}"></iframe>`
       : `<div class="empty">「${esc(cur.title)}」<br><br>이 폴더에 index.html 이 없습니다</div>`;
   }
+  let tvMissing = null;
   $('#tvSide').addEventListener('click', (e) => {
     if (e.target.closest('.tvidle')) {                        // 대기화면: main 폴더가 있으면 화면보호기 미리보기
       const m = kids('').find(k => k.d && isMain(k.p));

@@ -701,6 +701,7 @@ class Api:
     QUEUED_MAX_AGE = 3 * 24 * 3600
     PREVIEW_FILE_MAX = 16 * 1024 * 1024     # GitHub 로 받는 미리보기: 이보다 큰 파일은 받지 않는다
     PREVIEW_JOB_MAX = 8 * 1024 * 1024       # 미리보기 작업 하나에 담는 크기
+    PREVIEW_AUTO_MAX = 2 * 1024 * 1024      # 화면을 열 때 저절로 받는 미리보기 파일 크기 (이보다 크면 눌렀을 때만)
 
     def _load_queued(self) -> dict[str, dict[str, Any]]:
         try:
@@ -787,6 +788,14 @@ class Api:
                 backup.record_put(self.root, tv, p, blob)
             echo("미리보기용으로 TV 에서 %d개 받음 (%s)" % (len(need), "블루투스" if getattr(d, "kind", "") == "bt" else "직접 연결"))
             return {"ready": True}
+        big: list[str] = []
+        if body.get("auto"):
+            # 화면을 열 때의 자동 미리보기(GitHub): 바뀐 것 중 작은 파일만 받는다. 큰 파일은 TV 가 GitHub 에 올리는 데 오래 걸려
+            # 그동안 삭제·올리기가 줄을 서므로 자동으로는 받지 않는다 (missing 으로 알려 주고, 화면에서 눌렀을 때만)
+            big = [p for p in need if int((self.tree.get(p) or {}).get("s") or 0) > self.PREVIEW_AUTO_MAX]
+            need = [p for p in need if p not in big]
+            if not need:
+                return {"ready": not big, "missing": big, "count": 0}
         if self.bt_only():
             raise ValueError("TV 에 블루투스로 닿지 않아 미리보기를 받을 수 없습니다 (받아 둔 것만 보입니다). TV 가까이에서 다시 하세요.")
         with self.lock:
@@ -814,8 +823,8 @@ class Api:
                 ids.add(id_)
                 echo("미리보기용으로 TV 에서 %d개 받는 중… (%s)" % (len(g), id_))
             if not ids:
-                return {"ready": True}
-        return {"ids": sorted(ids), "count": len(need)}
+                return {"ready": not big, "missing": big}
+        return {"ids": sorted(ids), "count": len(need), "missing": big}
 
     def put_stage(self, data: bytes) -> dict[str, Any]:
         sid = uuid.uuid4().hex

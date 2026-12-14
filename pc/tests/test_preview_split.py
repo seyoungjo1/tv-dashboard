@@ -55,6 +55,14 @@ class PreviewSplitTest(unittest.TestCase):
             api.state()
             self.assertEqual(api.request_preview({"paths": list(store)}), {"ready": True})
             self.assertEqual(gh.matching("relay/tv1/job/"), [])
+            # 화면을 열 때의 자동 미리보기(auto)는 GitHub 로 받지 않는다 — 없는 것만 알려 준다
+            store["c/new.png"] = b"new"
+            publish_state_h(gh, box, "tv1", store, t=2000)
+            api.state()
+            ra = api.request_preview({"paths": list(store), "auto": True})
+            self.assertEqual(ra, {"ready": False, "missing": ["c/new.png"], "count": 1})
+            self.assertEqual(gh.matching("relay/tv1/job/"), [])
+            del store["c/new.png"]
             # 내용이 바뀐 파일만 다시 묻는다
             store["b/index.html"] = b"<h1>b2</h1>"
             publish_state_h(gh, box, "tv1", store, t=2000)
