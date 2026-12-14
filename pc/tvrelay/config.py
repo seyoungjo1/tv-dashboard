@@ -41,6 +41,8 @@ class RelayConfig:
 
     def to_json(self, for_tv: bool = False) -> dict:
         d = {"v": 1, "repo": self.repo, "tv": self.tv, "key": self.key, "token": "" if (for_tv and self.bt_only) else self.token}
+        if for_tv and not self.bt_only:
+            d["fb"] = True                      # TV 앱 1.12.0~: 인터넷 중계는 Firebase (예전 앱은 이 값을 모르고 무시한다)
         if not for_tv:
             d["tvs"] = list(self.all_tvs)
             if self.tool_token:

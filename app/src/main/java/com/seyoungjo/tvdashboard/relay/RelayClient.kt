@@ -19,7 +19,7 @@ import java.security.MessageDigest
  * id = "<epoch ms>-<임의>" (시간순 정렬·오래된 결과 정리용).
  */
 class RelayClient(
-    private val api: GitHubApi,
+    val api: GitStore,
     private val crypto: RelayCrypto,
     override val tv: String,
 ) : JobSource {

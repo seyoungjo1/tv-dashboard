@@ -218,11 +218,11 @@ class SettingsFragment : PreferenceFragmentCompat() {
             (if (pending) "\n(공용 폴더 권한이 없어 앱 전용 폴더 사용 중)" else "") +
             (if (mode == "app") "\n⚠ 앱을 삭제하면 이 폴더의 자료도 삭제됩니다." else "\n앱을 삭제해도 자료는 남습니다.")
         findPreference<Preference>("relay_code")?.summary =
-            if (RelaySettings.configured) "연결됨 (${RelaySettings.repo} · ${RelaySettings.tv})"
-            else if (RelaySettings.btOnly) "블루투스로 연결됨 (TV 이름 ${RelaySettings.tv}) — GitHub 중계는 쓰지 않음"
+            if (RelaySettings.configured) "연결됨 (${if (RelaySettings.fb) "Firebase" else RelaySettings.repo} · ${RelaySettings.tv})"
+            else if (RelaySettings.btOnly) "블루투스로 연결됨 (TV 이름 ${RelaySettings.tv}) — 인터넷 중계는 쓰지 않음"
             else "${com.seyoungjo.tvdashboard.relay.Pairing.code}  ← PC 프로그램의 [TV 연결]에 입력하세요"
         findPreference<Preference>("relay_info")?.summary =
-            "${RelayWorker.status}\n레포: ${RelaySettings.repo} · TV 이름: ${RelaySettings.tv}" +
+            "${RelayWorker.status}\n중계: ${listOfNotNull("Firebase".takeIf { RelaySettings.fb }, RelaySettings.repo.takeIf { RelaySettings.token.isNotBlank() }).joinToString(" · ")} · TV 이름: ${RelaySettings.tv}" +
                 (if (RelayWorker.lastSync > 0) "\n마지막 확인: " + java.text.DateFormat.getTimeInstance().format(java.util.Date(RelayWorker.lastSync)) else "")
         findPreference<Preference>("bt_info")?.summary = when {
             !BtServer.supported(ctx) -> "이 기기에는 블루투스가 없습니다"

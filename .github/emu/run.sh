@@ -48,4 +48,6 @@ python3 .github/emu/emu_bt_test.py "$OUT/bt" || r=1
 adb shell mkdir -p "$ROOT/배율시험"
 adb push emu-content/scale.html "$ROOT/배율시험/index.html" >/dev/null
 python3 .github/emu/emu_scale_test.py "$OUT/scale" 160,240,320 || r=1
+# Firebase 중계 종단 시험: PC 프로그램 → Firebase 에뮬레이터(러너) → 이 TV 앱 (연결 코드 · 글자 · 사진 · 큰 파일 · 받기 · 직원 도구 · 규칙)
+python3 .github/emu/emu_relay_test.py "$OUT/relay" || r=1
 exit $r

@@ -1,0 +1,15 @@
+rules_version = '2';
+// tv-dashboard 중계 (docs/firebase-relay.md) — Firebase 콘솔 → Firestore Database → 규칙 에 이 내용을 그대로 넣는다.
+//  · 로그인(익명)한 기기만, 43자 상자 이름(암호키에서 만든 것)을 아는 경우에만 그 상자 안을 읽고 쓴다
+//  · 상자 목록은 볼 수 없다 (b 컬렉션 자체를 나열하는 규칙이 없음)
+//  · p/<16자> 연결 문서: 만들기 · 읽기 · 지우기만 (덮어쓰기 불가)
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /b/{box}/{rest=**} {
+      allow read, write: if request.auth != null && box.size() == 43;
+    }
+    match /p/{pid} {
+      allow get, create, delete: if request.auth != null && pid.size() == 16;
+    }
+  }
+}

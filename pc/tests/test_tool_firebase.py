@@ -72,11 +72,35 @@ class FakeFireTv:
             st.delete_branch(branch)
 
 
+class RealEmulator:
+    """FIREBASE_EMU=1: 가짜 대신 진짜 Firebase 에뮬레이터(127.0.0.1:9099/8080/9000, 규칙 firebase/ 적용)에 붙인다 — CI"""
+    H = "http://127.0.0.1"
+
+    def env(self) -> dict[str, str]:
+        return {"TVRELAY_FIREBASE": "1", "TVRELAY_FB_AUTH": self.H + ":9099/identitytoolkit.googleapis.com",
+                "TVRELAY_FB_TOKEN": self.H + ":9099/securetoken.googleapis.com", "TVRELAY_FB_FS": self.H + ":8080",
+                "TVRELAY_FB_DB": self.H + ":9000", "TVRELAY_FB_NS": "demo-tvrelay-default-rtdb",
+                "TVRELAY_FB_PROJECT": "demo-tvrelay", "TVRELAY_FB_KEY": "fake-api-key"}
+
+    def box_docs(self, box: str) -> list[str]:
+        import urllib.request
+        out = []
+        for coll in ("r", "c", "o"):
+            req = urllib.request.Request("%s:8080/v1/projects/demo-tvrelay/databases/(default)/documents/b/%s/%s" % (self.H, box, coll),
+                                         headers={"Authorization": "Bearer owner"})          # 에뮬레이터 관리자 (규칙 무시)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                out += [coll + "/" + d["name"].rsplit("/", 1)[-1] for d in json.loads(r.read() or b"{}").get("documents", [])]
+        return out
+
+    def close(self) -> None:
+        pass
+
+
 class ToolFirebaseTest(unittest.TestCase):
     def test_baked_tools_upload_through_firebase_without_github_token(self) -> None:
         if not _browser_ok():
             self.skipTest("node/playwright 없음")
-        fake = FakeFirebase()
+        fake = RealEmulator() if os.environ.get("FIREBASE_EMU") == "1" else FakeFirebase()
         env = mock.patch.dict(os.environ, fake.env())
         env.start()
         firebase._SHARED.clear()

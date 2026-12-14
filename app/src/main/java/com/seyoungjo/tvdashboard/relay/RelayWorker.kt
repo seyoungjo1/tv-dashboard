@@ -15,9 +15,10 @@ import java.util.UUID
 
 /**
  * 원격 중계 루프 (ServerService 안에서 상주). 블루투스(BtServer)로 받은 작업도 process/processUpload 로 같이 처리한다.
- * interval 초마다 GitHub 중계 레포의 relay/<tv>/job/… 를 확인 → 암호를 풀어 TV 자료 폴더에 반영 → 결과 올림 → 작업 브랜치 삭제.
- * 자료 폴더가 바뀌면(또는 5분마다) 파일 목록·상태를 relay/<tv>/state 로 올린다.
- * 인터넷이 끊기거나 GitHub 이 안 되면 조용히 다음 주기에 다시 시도한다 (TV 화면에는 영향 없음).
+ * 1.12.0~: 인터넷 중계는 Firebase(FireStore) — PC 가 보내면 종(FireBell)이 울려 바로 가져가고, 반영한 뒤 작업을 지운다(Firebase 에 남지 않음).
+ * GitHub 토큰이 있는 TV 는 GitHub 레포도 계속 본다 (아직 1.11 이하 PC · 예전 직원 도구가 GitHub 로 보내는 동안).
+ * 자료 폴더가 바뀌면(또는 5분마다) 파일 목록·상태를 relay/<tv>/state 로 올린다 (Firebase · GitHub 각각).
+ * 인터넷이 끊기거나 저장소가 안 되면 조용히 다음 주기에 다시 시도한다 (TV 화면에는 영향 없음).
  */
 object RelayWorker {
     private const val TAG = "RelayWorker"
@@ -31,23 +32,32 @@ object RelayWorker {
     @Volatile var lastSync: Long = 0
         private set
 
+    /** 저장소 하나(Firebase 또는 GitHub)와 그 저장소에 올린 상태 기록 */
+    private class Lane(val c: RelayClient, val name: String) {
+        var lastState = ""
+        var lastStateAt = 0L
+        var publishedGen = 0L
+        var lastCleanup = 0L
+    }
+
     private val lock = Object()
     @Volatile private var thread: Thread? = null
     @Volatile private var kicked = false
-    private var client: RelayClient? = null
-    private var clientKey = ""
-    private var lastState = ""
-    private var lastStateAt = 0L
-    private var lastCleanup = 0L
-    @Volatile private var stateDirty = true
-    private val busListener: (AppEvent) -> Unit = { if (it is AppEvent.Changed || it is AppEvent.SettingsChanged) stateDirty = true }
+    private var lanes: List<Lane> = emptyList()
+    private var lanesKey = ""
+    private var bell: FireBell? = null
+    private val grantClients = HashMap<String, Pair<String, RelayClient>>()   // 직원 도구 gid → (키, 그 도구 상자의 클라이언트)
+    // 상태가 바뀐 횟수 — 저장소마다 어디까지 올렸는지 따로 기억한다 (예전 stateDirty 하나로는 두 곳에 올릴 수 없었다)
+    private val stateGen = java.util.concurrent.atomic.AtomicLong(1)
+    private fun markDirty() { stateGen.incrementAndGet() }
+    private val busListener: (AppEvent) -> Unit = { if (it is AppEvent.Changed || it is AppEvent.SettingsChanged) markDirty() }
 
     // 받기 줄 (PC 가 TV 파일을 받아 가는 읽기 작업 relay/<tv>/get/…): 업로드·삭제 줄과 따로 돈다
     private val getLock = Object()
     @Volatile private var getThread: Thread? = null
     @Volatile private var getKicked = false
-    private var getClient: RelayClient? = null
-    private var getClientKey = ""
+    private var getLanes: List<Lane> = emptyList()
+    private var getLanesKey = ""
     @Volatile var getStatus: String = ""
         private set
 
@@ -62,10 +72,38 @@ object RelayWorker {
         }
     }
 
-    /** 설정이 바뀌었을 때 바로 한 번 돌게 한다 */
+    /** 설정이 바뀌었을 때 · 종이 울렸을 때 바로 한 번 돌게 한다 */
     fun kick() {
         synchronized(lock) { kicked = true; lock.notifyAll() }
         synchronized(getLock) { getKicked = true; getLock.notifyAll() }
+    }
+
+    private fun settingsKey(): String = listOf(RelaySettings.repo, RelaySettings.tv, RelaySettings.key, RelaySettings.token,
+        RelaySettings.fb, FireConfig.ep()).joinToString("|")
+
+    /** 이 TV 가 볼 저장소들: Firebase(먼저) + GitHub(토큰이 있을 때) */
+    private fun makeLanes(withBell: Boolean): List<Lane> {
+        val crypto = RelayCrypto(RelaySettings.key)
+        val out = ArrayList<Lane>()
+        if (RelaySettings.fb) {
+            val ep = FireConfig.ep()
+            val st = FireStore(FireStore.boxOf(RelaySettings.key), ep)
+            out += Lane(RelayClient(st, crypto, RelaySettings.tv), "Firebase")
+            if (withBell) bell = FireBell(st.box, FireStore.tvKey(RelaySettings.tv), ep) { kick() }.start()
+        }
+        if (RelaySettings.token.isNotBlank()) out += Lane(RelayClient(GitHubApi(RelaySettings.repo, RelaySettings.token), crypto, RelaySettings.tv), "GitHub")
+        return out
+    }
+
+    private fun lanesFor(): List<Lane> {
+        val sig = settingsKey()
+        if (sig != lanesKey) {
+            bell?.stop(); bell = null
+            lanes = makeLanes(withBell = true)
+            lanesKey = sig
+            synchronized(grantClients) { grantClients.clear() }
+        }
+        return lanes
     }
 
     private fun getLoop(ctx: Context) {
@@ -73,38 +111,52 @@ object RelayWorker {
             var wait = 30_000L
             try {
                 if (RelaySettings.enabled && !RelaySettings.btOnly && RelaySettings.configured) {
-                    val sig = RelaySettings.repo + "|" + RelaySettings.tv + "|" + RelaySettings.key + "|" + RelaySettings.token
-                    if (getClient == null || sig != getClientKey) {
-                        getClient = RelayClient(GitHubApi(RelaySettings.repo, RelaySettings.token), RelayCrypto(RelaySettings.key), RelaySettings.tv)
-                        getClientKey = sig
+                    val sig = settingsKey()
+                    if (getLanes.isEmpty() || sig != getLanesKey) {
+                        getLanes = makeLanes(withBell = false)
+                        getLanesKey = sig
                     }
-                    val c = getClient!!
                     val ops = FileOps(ctx)
                     var failed = 0
-                    for (job in c.pendingGets()) {
-                        getStatus = "받기 작업 처리 중 (${job.id})"
+                    var netErr: java.io.IOException? = null
+                    var okLanes = 0
+                    for (l in getLanes) {
+                        val c = l.c
                         try {
-                            if (!c.alive(job)) continue                // PC 가 이미 취소한 받기
-                            process(ctx, c, ops, job, readOnly = true)
+                            for (job in c.pendingGets()) {
+                                getStatus = "받기 작업 처리 중 (${job.id})"
+                                try {
+                                    if (!c.alive(job)) continue                // PC 가 이미 취소한 받기
+                                    process(ctx, c, ops, job, readOnly = true)
+                                } catch (e: java.io.IOException) {
+                                    throw e
+                                } catch (e: Throwable) {               // 받기 하나가 실패해도 다음 받기는 계속
+                                    failed++; note(e, "받기 ${job.id}")
+                                }
+                            }
+                            if (failed > 0) c.forgetLists()
+                            okLanes++
                         } catch (e: java.io.IOException) {
-                            throw e
-                        } catch (e: Throwable) {               // 받기 하나가 실패해도 다음 받기는 계속
-                            failed++; note(e, "받기 ${job.id}")
+                            Log.w(TAG, "get lane ${l.name}: network", e)
+                            netErr = netErr ?: e
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "get lane ${l.name} failed", e)
+                            failed++; note(e, "받기(${l.name})")
                         }
                     }
-                    if (failed > 0) c.forgetLists()
+                    if (okLanes == 0 && netErr != null) throw netErr
                     getStatus = if (failed > 0) "받기 ${failed}개 실패 — 다시 시도" else ""
                     wait = RelaySettings.intervalSec * 1000L
                 }
             } catch (e: java.io.IOException) {
                 getStatus = "받기: 인터넷 연결 기다리는 중 (${e.message ?: e.javaClass.simpleName})"
                 Log.w(TAG, "get lane: network down", e)
-                getClient = null
+                getLanes = emptyList()
                 wait = 15_000L
             } catch (e: Throwable) {
                 getStatus = "받기 오류: ${e.message ?: e.javaClass.simpleName}"
                 Log.w(TAG, "get lane failed", e)
-                getClient = null
+                getLanes = emptyList()
                 wait = maxOf(RelaySettings.intervalSec * 1000L, 30_000L)
             }
             synchronized(getLock) {
@@ -120,12 +172,12 @@ object RelayWorker {
             try {
                 if (!RelaySettings.enabled) status = "꺼짐"
                 else if (RelaySettings.btOnly) {
-                    // 블루투스로만 연결된 TV: GitHub 는 찾지 않는다 (GitHub 를 쓰려면 '원격 연결 초기화' 후 연결 코드로)
-                    status = "블루투스 전용 — GitHub 중계는 쓰지 않음 (TV 이름 ${RelaySettings.tv})"
+                    // 블루투스로만 연결된 TV: 인터넷 중계는 보지 않는다 (쓰려면 '원격 연결 초기화' 후 연결 코드로)
+                    status = "블루투스 전용 — 인터넷 중계는 쓰지 않음 (TV 이름 ${RelaySettings.tv})"
                     wait = 300_000L
                 }
                 else if (!RelaySettings.configured) {
-                    // 아직 연결 전: PC 프로그램에 연결 코드를 넣으면 레포에서 연결 정보를 스스로 받아 온다
+                    // 아직 연결 전: PC 프로그램에 연결 코드를 넣으면 Firebase(또는 GitHub)에서 연결 정보를 스스로 받아 온다
                     status = "연결 대기 — PC 프로그램에 연결 코드 ${Pairing.code} 입력"
                     if (Pairing.pollOnce(RelaySettings.repo)) {
                         status = "연결됨 — 첫 동기화 중"
@@ -133,18 +185,19 @@ object RelayWorker {
                     } else wait = 15_000L
                 } else {
                     cycle(ctx)
-                    wait = RelaySettings.intervalSec * 1000L
+                    // 종(Firebase)을 듣고 있으면 PC 가 보낼 때 바로 깨어나므로 주기 확인은 느긋하게 (끊겼을 때 대비)
+                    wait = if (bell != null) maxOf(RelaySettings.intervalSec * 1000L, 30_000L) else RelaySettings.intervalSec * 1000L
                 }
             } catch (e: java.io.IOException) {
-                // 인터넷이 끊김 — 받던 작업은 GitHub 에 그대로 있으니 연결될 때까지 15초마다 다시 해 본다
+                // 인터넷이 끊김 — 받던 작업은 우편함에 그대로 있으니 연결될 때까지 15초마다 다시 해 본다
                 status = "인터넷 연결 기다리는 중 (${e.message ?: e.javaClass.simpleName})"
                 Log.w(TAG, "network down, waiting", e)
-                client = null
+                lanesKey = ""
                 wait = 15_000L
             } catch (e: Throwable) {
                 status = "오류: ${e.message ?: e.javaClass.simpleName}"
                 Log.w(TAG, "cycle failed", e)
-                client = null
+                lanesKey = ""
                 wait = maxOf(RelaySettings.intervalSec * 1000L, 30_000L)
             }
             synchronized(lock) {
@@ -152,18 +205,6 @@ object RelayWorker {
                 kicked = false
             }
         }
-    }
-
-    private fun clientFor(): RelayClient {
-        val sig = RelaySettings.repo + "|" + RelaySettings.tv + "|" + RelaySettings.key + "|" + RelaySettings.token
-        if (client == null || sig != clientKey) {
-            client = RelayClient(
-                GitHubApi(RelaySettings.repo, RelaySettings.token), RelayCrypto(RelaySettings.key), RelaySettings.tv
-            )
-            clientKey = sig
-            lastState = ""
-        }
-        return client!!
     }
 
     // 마지막 오류 · 마지막으로 작업을 끝낸 시각 — 상태에 실어 PC 화면에 보여 준다 (TV 앞에 가지 않아도 왜 멈췄는지 보이게)
@@ -175,7 +216,7 @@ object RelayWorker {
 
     private fun note(e: Throwable, where: String) {
         lastError = "$where: ${e.message ?: e.javaClass.simpleName}".take(300)
-        // 공개 레포 커밋 메시지에 남겨도 되는 것만 (GitHub 응답 코드 · 예외 종류 — 파일 이름은 넣지 않는다)
+        // 공개 레포 커밋 메시지에 남겨도 되는 것만 (응답 코드 · 예외 종류 — 파일 이름은 넣지 않는다)
         lastErrorPublic = (if (e is GitHubApi.ApiError) "${e.code} ${e.message}" else e.javaClass.simpleName).take(160)
         lastErrorAt = System.currentTimeMillis()
         Log.w(TAG, lastError, e)
@@ -189,18 +230,39 @@ object RelayWorker {
         return devId
     }
 
-    /**
-     * 한 주기: ① 상태(파일 목록·오류)를 먼저 올리고 ② 작업을 **하나씩 따로** 처리한다.
-     * 예전에는 작업 하나가 실패하면 그 주기가 통째로 멈춰 뒤에 보낸 업로드·삭제가 전부 기다렸다.
-     * 이제 실패한 작업은 다음 주기에 다시 시도(3번 넘게 실패하면 실패 결과를 남기고 지움)하고, 뒤의 작업은 그대로 처리한다.
-     * 인터넷이 끊긴 경우(IOException)만 순서를 지키려고 거기서 멈추고 15초 뒤 다시 한다.
-     */
+    /** 한 주기: 저장소(Firebase · GitHub)마다 따로 처리한다 — 한쪽이 안 돼도 다른 쪽은 계속 */
     private fun cycle(ctx: Context) {
-        val c = clientFor()
+        val ls = lanesFor()
         val ops = FileOps(ctx)
         device(ctx)
-        if (stateDirty || System.currentTimeMillis() - lastStateAt > HEARTBEAT_MS) {
-            try { publishState(ctx, c, ops) } catch (e: java.io.IOException) { throw e } catch (e: Throwable) { note(e, "상태 올리기") }
+        var failed = 0
+        var netErr: java.io.IOException? = null
+        var okLanes = 0
+        for (l in ls) {
+            try {
+                failed += cycleLane(ctx, l, ops)
+                okLanes++
+            } catch (e: java.io.IOException) {
+                note(e, l.name); netErr = netErr ?: e
+            } catch (e: Throwable) {
+                note(e, l.name); failed++
+            }
+        }
+        if (okLanes == 0 && netErr != null) throw netErr
+        lastSync = System.currentTimeMillis()
+        status = if (failed > 0 || netErr != null) "작업 ${failed}개 실패 — 다음 확인 때 다시 시도 ($lastError)"
+            else "연결됨 (${ls.joinToString(" · ") { it.name }} · ${RelaySettings.tv})"
+    }
+
+    /**
+     * 저장소 하나의 주기: ① 상태(파일 목록·오류)를 먼저 올리고 ② 작업을 **하나씩 따로** 처리한다.
+     * 실패한 작업은 다음 주기에 다시 시도(3번 넘게 실패하면 실패 결과를 남기고 지움)하고, 뒤의 작업은 그대로 처리한다.
+     * 인터넷이 끊긴 경우(IOException)만 순서를 지키려고 거기서 멈추고 다시 던진다. 돌려주는 값: 실패한 작업 수
+     */
+    private fun cycleLane(ctx: Context, l: Lane, ops: FileOps): Int {
+        val c = l.c
+        if (l.publishedGen != stateGen.get() || System.currentTimeMillis() - l.lastStateAt > HEARTBEAT_MS) {
+            try { publishState(ctx, l, ops) } catch (e: java.io.IOException) { throw e } catch (e: Throwable) { note(e, "상태 올리기(${l.name})") }
         }
         var failed = 0
         var netErr: java.io.IOException? = null
@@ -219,30 +281,47 @@ object RelayWorker {
             }
         }
         if (netErr == null) {
-            for (up in c.pendingUploads()) {
+            // 직원 업로드 도구: 예전 도구는 이 저장소의 up 줄로, Firebase 도구는 도구마다 그 도구 전용 상자로 보낸다
+            val ups = ArrayList<Pair<RelayClient, RelayClient.Job>>()
+            for (up in c.pendingUploads()) ups += c to up
+            if (c.api is FireStore) for (g in GrantStore.all().values) {
+                val gc = grantClient(g.gid, g.key) ?: continue
+                try { for (up in gc.pendingUploads()) ups += gc to up } catch (e: java.io.IOException) { netErr = e; break }
+                catch (e: Throwable) { note(e, "직원 도구 ${g.gid} 확인") }
+            }
+            for ((uc, up) in ups) {
+                if (netErr != null) break
                 try {
-                    processUpload(ctx, c, ops, up)
+                    processUpload(ctx, uc, ops, up)
                 } catch (e: java.io.IOException) {
-                    note(e, "직원 업로드 ${up.id}"); failed++; netErr = e; break
+                    note(e, "직원 업로드 ${up.id}"); failed++; netErr = e
                 } catch (e: Throwable) {
                     note(e, "직원 업로드 ${up.id}"); failed++
                 }
             }
         }
-        // 실패한 작업이 있으면 목록 캐시(ETag)를 버린다 — 목록이 그대로면 GitHub 이 304(바뀐 것 없음)를 주어 다시 시도하지 않게 되므로
-        if (failed > 0) c.forgetLists()
+        // 실패한 작업이 있으면 목록 캐시를 버린다 — 목록이 그대로면 '바뀐 것 없음' 으로 다시 시도하지 않게 되므로
+        if (failed > 0) { c.forgetLists(); synchronized(grantClients) { grantClients.values.forEach { it.second.forgetLists() } } }
         val now = System.currentTimeMillis()
-        if (stateDirty || failed > 0) {
-            try { publishState(ctx, c, ops) } catch (e: Throwable) { if (netErr == null) note(e, "상태 올리기") }
+        if (l.publishedGen != stateGen.get() || failed > 0) {
+            try { publishState(ctx, l, ops) } catch (e: Throwable) { if (netErr == null) note(e, "상태 올리기(${l.name})") }
         }
         netErr?.let { throw it }
-        if (now - lastCleanup > CLEANUP_MS) {
-            lastCleanup = now
-            try { c.cleanup(RESULT_MAX_AGE_MS) } catch (e: Throwable) { Log.w(TAG, "cleanup", e) }
+        if (now - l.lastCleanup > CLEANUP_MS) {
+            l.lastCleanup = now
+            try { c.cleanup(RESULT_MAX_AGE_MS) } catch (e: Throwable) { Log.w(TAG, "cleanup ${l.name}", e) }
         }
-        lastSync = now
-        status = if (failed > 0) "작업 ${failed}개 실패 — 다음 확인 때 다시 시도 ($lastError)"
-            else "연결됨 (${RelaySettings.repo} · ${RelaySettings.tv})"
+        return failed
+    }
+
+    /** Firebase 직원 도구 상자 (그 도구 키에서 만든 상자 — 관리자 상자와 다르다) */
+    private fun grantClient(gid: String, key: String): RelayClient? = synchronized(grantClients) {
+        grantClients[gid]?.let { if (it.first == key) return it.second }
+        return try {
+            val c = RelayClient(FireStore(FireStore.boxOf(key)), RelayCrypto(RelaySettings.key), RelaySettings.tv)
+            grantClients[gid] = key to c
+            c
+        } catch (e: Exception) { null }
     }
 
     /** PC 화면이 보는 TV 상태 (GitHub 상태 브랜치 · 블루투스 state 작업 공통) */
@@ -253,10 +332,10 @@ object RelayWorker {
         .apply { if (withTree) put("tree", ops.tree()) }
         .put("grants", grantsJson(ops))
         .put("bt", BtServer.json(ctx))
-        .put("caps", JSONArray().put("get-lane"))           // PC 에 알림: 받기 작업은 relay/<tv>/get/ 으로 보내면 업로드 줄과 따로 처리한다
+        .put("caps", JSONArray().put("get-lane").put("firebase"))   // PC 에 알림: 받기 작업은 get 줄로 · Firebase 중계를 본다
         .put("relay", JSONObject()                          // TV 중계 상태 — PC 화면에 '왜 안 가져가는지' 를 보여 준다
             .put("error", lastError).put("errorAt", lastErrorAt).put("jobAt", lastJobAt)
-            .put("get", getStatus).put("dev", devId))
+            .put("get", getStatus).put("dev", devId).put("via", JSONArray(lanes.map { it.name })))
 
     private val indexLock = Any()
 
@@ -276,18 +355,19 @@ object RelayWorker {
         TreeIndex.since(idx, id, gen)
     }
 
-    private fun publishState(ctx: Context, c: RelayClient, ops: FileOps) {
-        stateDirty = false
+    private fun publishState(ctx: Context, l: Lane, ops: FileOps) {
+        val gen = stateGen.get()
+        l.publishedGen = gen                                  // 실패해도 다음 변경 · 5분 하트비트 때 다시 (매 주기 다시 쓰지 않게)
         val body = stateJson(ctx, ops)
         val sig = body.toString()
         val now = System.currentTimeMillis()
-        if (sig == lastState && now - lastStateAt < HEARTBEAT_MS) return
-        // 커밋 메시지(공개)에는 버전 · 기기 표시 · 오류 코드만 — 같은 TV 이름을 쓰는 기기가 둘인지, 어디서 막혔는지 레포에서 바로 보이게
+        if (sig == l.lastState && now - l.lastStateAt < HEARTBEAT_MS) return
+        // 커밋 메시지(공개)에는 버전 · 기기 표시 · 오류 코드만 — 같은 TV 이름을 쓰는 기기가 둘인지, 어디서 막혔는지 바로 보이게
         val msg = "state v${com.seyoungjo.tvdashboard.BuildConfig.VERSION_NAME} dev=$devId" +
             (if (lastErrorAt > 0 && now - lastErrorAt < 30 * 60_000L) " err=$lastErrorPublic" else "")
-        c.publishState(JSONObject(sig).put("v", 1).put("time", now).put("interval", RelaySettings.intervalSec), msg)
-        lastState = sig
-        lastStateAt = now
+        l.c.publishState(JSONObject(sig).put("v", 1).put("time", now).put("interval", RelaySettings.intervalSec), msg)
+        l.lastState = sig
+        l.lastStateAt = now
     }
 
     /** 관리자 화면용 업로드 도구 목록 (키는 넣지 않는다) */
@@ -368,7 +448,7 @@ object RelayWorker {
             .put("time", System.currentTimeMillis())
         c.writeResult(job.id, result, key = key)
         c.deleteJob(up)
-        if (wrote) stateDirty = true
+        if (wrote) markDirty()
         Log.i(TAG, "upload ${job.id} via ${grant.folder} ok=$allOk")
     }
 
@@ -389,7 +469,7 @@ object RelayWorker {
             try { c.writeResult(job.id, result) } catch (e: java.io.IOException) { throw e } catch (e: Throwable) { Log.w(TAG, "skip result failed ${job.id}", e) }
             c.deleteJob(job)
             guard.done(job.id)
-            stateDirty = true
+            markDirty()
             return
         }
         try {
@@ -462,7 +542,7 @@ object RelayWorker {
             attachments.forEach { it.second.takeIf { f -> f.name.startsWith("get-") }?.delete() }
         }
         c.deleteJob(job)
-        if (!readOnly) stateDirty = true
+        if (!readOnly) markDirty()
         Log.i(TAG, "job ${job.id} done ok=$allOk (${list.length()} ops${if (readOnly) ", 받기 줄" else ""})")
     }
 

@@ -149,12 +149,25 @@ class FakeFirebase:
                     rest = rest[len(ROOT):].lstrip("/")
                     with fake.lock:
                         if rest == ":commit" or rest.endswith(":commit"):
-                            for w in json.loads(body).get("writes", []):
-                                name = w["delete"].split("/documents/", 1)[1]
+                            writes = json.loads(body).get("writes", [])
+                            for w in writes:                      # 한 번에(모두 되거나 모두 안 되거나) — 먼저 검사
+                                name = (w.get("delete") or w.get("update", {}).get("name", "")).split("/documents/", 1)[-1]
                                 if not fake._allowed(name):
                                     return self._send(403, {"error": {"message": "PERMISSION_DENIED"}})
-                                fake.docs.pop(name, None)
-                                fake.deletes += 1
+                                if "update" in w:
+                                    f = w["update"].get("fields", {})
+                                    raw = sum(len(base64.b64decode(v["bytesValue"])) for v in f.values() if "bytesValue" in v)
+                                    if raw + 200 > DOC_MAX:
+                                        return self._send(400, {"error": {"code": 400, "message": "Document exceeds maximum size"}})
+                                    if name.startswith("p/") and name in fake.docs:
+                                        return self._send(403, {"error": {"message": "PERMISSION_DENIED (update)"}})
+                            for w in writes:
+                                if "delete" in w:
+                                    fake.docs.pop(w["delete"].split("/documents/", 1)[1], None)
+                                    fake.deletes += 1
+                                else:
+                                    fake.docs[w["update"]["name"].split("/documents/", 1)[1]] = w["update"].get("fields", {})
+                                    fake.writes += 1
                             return self._send(200, {"writeResults": []})
                         if rest.endswith(":runQuery"):
                             parent = rest[:-len(":runQuery")]
@@ -235,3 +248,12 @@ class FakeFirebase:
         if not rows:
             return [{"readTime": "now"}]
         return [{"document": {"name": ROOT + "/" + k, "fields": d}, "readTime": "now"} for k, d in rows]
+
+
+if __name__ == "__main__":          # CI: 안드로이드 단위 시험용으로 띄운다 — 주소를 한 줄 찍고 계속 돈다
+    import sys
+    f = FakeFirebase()
+    print(f.base, flush=True)
+    if len(sys.argv) > 1:
+        open(sys.argv[1], "w").write(f.base)
+    threading.Event().wait()

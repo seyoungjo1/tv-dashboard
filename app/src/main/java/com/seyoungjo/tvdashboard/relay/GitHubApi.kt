@@ -15,12 +15,12 @@ class GitHubApi(
     private val repo: String,
     private val token: String,
     private val base: String = "https://api.github.com",
-) {
+) : GitStore {
     class ApiError(val code: Int, message: String) : Exception(message)
 
-    companion object {
-        init { System.setProperty("http.keepAlive", "false") }   // 연결 재사용 끄기 (요청마다 새 연결)
-    }
+    override val label get() = "GitHub"
+    // (1.11.6 의 전역 http.keepAlive=false 는 뺐다 — Firebase 는 연결을 다시 써야 Realtime DB 사용량이 적다.
+    //  GitHub 요청은 아래 'Connection: close' 와 disconnect() 로 그대로 요청마다 끊는다)
 
     class Resp(val code: Int, val body: ByteArray, val etag: String?)
 
@@ -100,7 +100,7 @@ class GitHubApi(
     }
 
     /** prefix 로 시작하는 브랜치들 (ref 전체 이름 → 커밋 SHA). 바뀐 게 없으면(304) null */
-    fun matchingRefs(prefix: String, etag: String?): Pair<List<Pair<String, String>>, String?>? {
+    override fun matchingRefs(prefix: String, etag: String?): Pair<List<Pair<String, String>>, String?>? {
         // 주소 끝에 '/' 를 붙이지 않는다 — 회사·통신사 프록시 중에는 '/' 로 끝나는 주소를 400 으로 막는 곳이 있다.
         // 대신 받은 목록에서 prefix 로 시작하는 것만 고른다 (relay/tv/job 이 relay/tv/jobX 까지 고르지 않게)
         val r = request("GET", "git/matching-refs/heads/${prefix.trimEnd('/')}", etag = etag)
@@ -115,14 +115,14 @@ class GitHubApi(
     }
 
     /** 브랜치의 커밋 SHA (없으면 null) */
-    fun refSha(branch: String): String? {
+    override fun refSha(branch: String): String? {
         val r = request("GET", "git/ref/heads/$branch")
         if (r.code == 404 || r.code == 409) return null
         return json(expect(r, 200)).getJSONObject("object").getString("sha")
     }
 
     /** 커밋의 최상위 파일들: 이름 → blob SHA */
-    fun commitFiles(commitSha: String): Map<String, String> {
+    override fun commitFiles(commitSha: String): Map<String, String> {
         val tree = json(expect(request("GET", "git/commits/$commitSha"), 200)).getJSONObject("tree").getString("sha")
         val arr = json(expect(request("GET", "git/trees/$tree"), 200)).getJSONArray("tree")
         return (0 until arr.length()).map { arr.getJSONObject(it) }
@@ -130,19 +130,16 @@ class GitHubApi(
             .associate { it.getString("path") to it.getString("sha") }
     }
 
-    fun blob(sha: String): ByteArray = expect(request("GET", "git/blobs/$sha", raw = true), 200).body
+    override fun blob(sha: String): ByteArray = expect(request("GET", "git/blobs/$sha", raw = true), 200).body
 
-    fun createBlob(data: ByteArray): String {
+    override fun createBlob(data: ByteArray): String {
         val body = JSONObject().put("content", Base64.getEncoder().encodeToString(data)).put("encoding", "base64")
         return json(expect(request("POST", "git/blobs", body), 201)).getString("sha")
     }
 
-    /** 이름 → 내용 으로 부모 없는 커밋을 만든다 */
-    fun createOrphanCommit(files: Map<String, ByteArray>, message: String): String =
-        createOrphanCommitOfBlobs(files.mapValues { createBlob(it.value) }, message)
 
     /** 이름 → 이미 올린 blob SHA 로 부모 없는 커밋을 만든다 */
-    fun createOrphanCommitOfBlobs(blobs: Map<String, String>, message: String): String {
+    override fun createOrphanCommitOfBlobs(blobs: Map<String, String>, message: String): String {
         val tree = JSONArray()
         for ((name, sha) in blobs) {
             tree.put(JSONObject().put("path", name).put("mode", "100644").put("type", "blob").put("sha", sha))
@@ -168,16 +165,16 @@ class GitHubApi(
         return block()
     }
 
-    fun createBranch(branch: String, sha: String) {
+    override fun createBranch(branch: String, sha: String) {
         expect(request("POST", "git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha)), 201)
     }
 
-    fun deleteBranch(branch: String) {
+    override fun deleteBranch(branch: String) {
         again { expect(request("DELETE", "git/refs/heads/$branch"), 204, 404, 422) }
     }
 
     /** 브랜치를 새 커밋으로 (있으면 지우고 다시 만든다 — PATCH 없이 이식성 확보) */
-    fun replaceBranch(branch: String, sha: String) = again {
+    override fun replaceBranch(branch: String, sha: String) = again {
         val r = request("POST", "git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha))
         if (r.code != 201) {
             deleteBranch(branch)

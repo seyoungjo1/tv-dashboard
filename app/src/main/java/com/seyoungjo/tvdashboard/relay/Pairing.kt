@@ -18,6 +18,7 @@ import java.security.SecureRandom
  *  3) TV 는 토큰 없이 읽기만 한다 — github.com/<repo>.git/info/refs (브랜치 목록, API 호출 한도 없음)
  *     → raw.githubusercontent.com/<repo>/<커밋>/m (커밋 고정 주소라 캐시 문제 없음) → 복호화 → 설정 저장.
  *  4) 받은 토큰으로 pair 브랜치를 지운다 (PC 는 브랜치가 사라지는 것으로 연결 완료를 안다).
+ *  1.12.0~: PC 는 같은 봉투를 Firebase 의 p/<id> 문서에도 올린다 → TV 는 그것을 먼저 보고, 가져가면 문서를 지운다.
  * 코드를 모르면 JSON 을 풀 수 없고, PBKDF2 20만 회라 코드 추측(2^40)도 사실상 불가능하다.
  */
 object Pairing {
@@ -50,9 +51,45 @@ object Pairing {
         cachedFor = c
     }
 
-    /** 연결 정보가 올라왔는지 한 번 확인. 연결되면 true */
+    private var fbNext = 0L
+    private val started = System.currentTimeMillis()
+
+    /**
+     * 연결 정보가 올라왔는지 한 번 확인 (Firebase 먼저, 그다음 GitHub). 연결되면 true.
+     * Firebase 는 확인할 때마다 읽기 1회가 들므로, 켠 뒤 30분은 15초마다 · 그 뒤에는 1분마다만 본다.
+     */
     fun pollOnce(repo: String): Boolean {
         derive()
+        var err: Exception? = null
+        val now = System.currentTimeMillis()
+        if (now >= fbNext) {
+            fbNext = now + if (now - started < 30 * 60_000L) 0L else 60_000L
+            try {
+                if (pollFirebase()) return true
+            } catch (e: Exception) {
+                err = e
+                Log.w(TAG, "pair via firebase", e)
+            }
+        }
+        try {
+            return pollGitHub(repo)
+        } catch (e: Exception) {
+            throw err ?: e
+        }
+    }
+
+    private fun pollFirebase(): Boolean {
+        val store = FireStore("-")                          // 연결 문서(p/<id>)는 상자 밖 — 상자 이름은 쓰지 않는다
+        val sealed = store.pairGet(cachedId) ?: return false
+        val cfg = PairCrypto.open(cachedId, cachedKey, sealed)
+        if (!cfg.has("fb")) cfg.put("fb", true)
+        RelaySettings.apply(cfg.put("enabled", true))
+        Log.i(TAG, "paired via firebase: tv=${RelaySettings.tv}")
+        try { store.pairDelete(cachedId) } catch (e: Exception) { Log.w(TAG, "pair doc delete failed", e) }
+        return true
+    }
+
+    private fun pollGitHub(repo: String): Boolean {
         val branch = "relay/pair/$cachedId"
         val refs = httpGet("https://github.com/$repo.git/info/refs?service=git-upload-pack", "git/2.45.0").toString(Charsets.ISO_8859_1)
         val commit = PairCrypto.findCommit(refs, branch) ?: return false
@@ -60,7 +97,7 @@ object Pairing {
         val cfg = PairCrypto.open(cachedId, cachedKey, sealed)
         RelaySettings.apply(cfg.put("enabled", true))
         Log.i(TAG, "paired: repo=${RelaySettings.repo} tv=${RelaySettings.tv}")
-        try {
+        if (RelaySettings.token.isNotBlank()) try {
             GitHubApi(RelaySettings.repo, RelaySettings.token).deleteBranch(branch)
         } catch (e: Exception) {
             Log.w(TAG, "pair branch delete failed", e)

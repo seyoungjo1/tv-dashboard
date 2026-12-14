@@ -14,3 +14,8 @@ keystore.properties
 
 __pycache__/
 *.pyc
+
+# Firebase 에뮬레이터 기록
+firebase/*.log
+pc/firebase-debug.log
+firebase-debug.log

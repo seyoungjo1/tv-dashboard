@@ -80,6 +80,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true      // 단위 시험에서 android.util.Log 등은 아무것도 안 함 (FireStore 시험)
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

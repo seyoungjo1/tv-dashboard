@@ -1,0 +1,12 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "b": {
+      "$box": {
+        ".read": "auth != null && $box.length === 43",
+        ".write": "auth != null && $box.length === 43"
+      }
+    }
+  }
+}

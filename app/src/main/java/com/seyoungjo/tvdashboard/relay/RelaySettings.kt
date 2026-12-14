@@ -4,8 +4,8 @@ import com.seyoungjo.tvdashboard.data.AppSettings
 import org.json.JSONObject
 
 /**
- * 원격 중계 설정. PC 프로그램이 만든 tvrelay.json 을 그대로 불러온다:
- *   {"repo":"seyoungjo1/tv-dashboard-relay","tv":"osan","key":"…","token":"github_pat_…"}
+ * 원격 중계 설정. PC 프로그램이 연결 코드로 보내 준다 (또는 tvrelay.json 을 그대로 불러온다):
+ *   {"repo":"seyoungjo1/tv-dashboard-relay","tv":"osan","key":"…","token":"github_pat_… (1.12.0 부터는 없어도 됨)","fb":true}
  * 키·토큰은 TV 안(앱 전용 설정)에만 저장하고 관리 웹·화면에 다시 보여 주지 않는다.
  */
 object RelaySettings {
@@ -18,11 +18,13 @@ object RelaySettings {
     val key: String get() = p.getString("relay_key", "") ?: ""
     val token: String get() = p.getString("relay_token", "") ?: ""
     val intervalSec: Int get() = (p.getString("relay_interval", null)?.trim()?.toIntOrNull() ?: 10).coerceIn(5, 3600)
-    val configured get() = key.isNotBlank() && token.isNotBlank()
+    /** Firebase 중계를 쓰는가 (1.12.0~). GitHub 토큰으로 연결해 둔 TV 도 저절로 켜진다 · Firebase 로 연결한 TV 는 fb=true 로 저장 */
+    val fb: Boolean get() = p.getBoolean("relay_fb", token.isNotBlank())
+    val configured get() = key.isNotBlank() && (token.isNotBlank() || fb)
     /** PC 와 암호키를 나눴는가 (GitHub 토큰 없이 블루투스로만 연결한 경우 포함) */
     val paired get() = key.isNotBlank()
-    /** 블루투스로만 연결됨 — GitHub 중계는 쓰지 않는다 */
-    val btOnly get() = key.isNotBlank() && token.isBlank()
+    /** 블루투스로만 연결됨 — 인터넷 중계(Firebase · GitHub)는 쓰지 않는다 */
+    val btOnly get() = key.isNotBlank() && token.isBlank() && !fb
 
     private val NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,38}$")
     private val REPO = Regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
@@ -47,6 +49,7 @@ object RelaySettings {
         }
         if (o.has("token") && o.getString("token").isNotBlank()) e.putString("relay_token", o.getString("token").trim())
         if (o.has("enabled")) e.putBoolean("relay_enabled", o.getBoolean("enabled"))
+        if (o.has("fb")) e.putBoolean("relay_fb", o.getBoolean("fb"))
         if (o.has("interval")) {
             val v = o.get("interval").toString().toIntOrNull() ?: throw IllegalArgumentException("interval 은 숫자여야 합니다.")
             e.putString("relay_interval", v.coerceIn(5, 3600).toString())
@@ -56,12 +59,12 @@ object RelaySettings {
 
     /** 원격 연결 초기화 (다시 연결 코드로 연결) */
     fun reset() {
-        p.edit().remove("relay_key").remove("relay_token").remove("pair_code").apply()
+        p.edit().remove("relay_key").remove("relay_token").remove("pair_code").remove("relay_fb").apply()
     }
 
     fun publicJson(): JSONObject = JSONObject()
         .put("enabled", enabled).put("repo", repo).put("tv", tv).put("interval", intervalSec)
         .put("hasKey", key.isNotBlank()).put("hasToken", token.isNotBlank())
         .put("status", RelayWorker.status).put("lastSync", RelayWorker.lastSync)
-        .put("pairCode", if (paired) JSONObject.NULL else Pairing.code).put("btOnly", btOnly)
+        .put("pairCode", if (paired) JSONObject.NULL else Pairing.code).put("btOnly", btOnly).put("fb", fb)
 }
