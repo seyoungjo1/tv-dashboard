@@ -157,7 +157,7 @@
     <div class="card" id="relayCard">
       <h3 style="margin-top:0">원격 중계 (다른 망의 PC 에서 관리)</h3>
       <p class="hint">PC 프로그램(tvrun.bat)을 처음 실행하면 PC 폴더에 <code>tvrelay.json</code> 이 만들어집니다. 그 파일을 여기서 한 번 불러오면
-        다른 공유기·다른 망에 있는 PC 에서도 GitHub 중계 레포를 거쳐 이 TV 를 관리할 수 있습니다. 모든 내용은 암호화되어 지나가고, 자료는 TV 에만 저장됩니다.</p>
+        다른 공유기·다른 망에 있는 PC 에서도 인터넷 우편함(Firebase)을 거쳐 이 TV 를 관리할 수 있습니다 (보통은 TV 의 연결 코드를 PC 프로그램에 넣으면 됩니다). 모든 내용은 암호화되어 지나가고, 자료는 TV 에만 저장됩니다.</p>
       <div class="row"><input type="file" id="relayFile" accept=".json"><button id="relayBtn">불러오기</button>
         <label style="margin:0 0 0 12px;font-weight:600"><input type="checkbox" id="relayEnabled"> 사용</label></div>
       <div id="relayMsg"></div>
@@ -422,7 +422,7 @@ PUT    /api/update/apk                  APK 업로드 (TV 에서 설치 승인)<
       const r = await api('GET', '/api/relay');
       $('#relayEnabled').checked = !!r.enabled;
       const t = r.lastSync ? new Date(r.lastSync).toLocaleString('ko-KR') : '-';
-      $('#relayStatus').textContent = `상태: ${r.status} · 레포 ${r.repo} · TV 이름 ${r.tv} · 키 ${r.hasKey ? '있음' : '없음'} · 토큰 ${r.hasToken ? '있음' : '없음'} · 마지막 확인 ${t}`;
+      $('#relayStatus').textContent = `상태: ${r.status} · ${r.fb ? 'Firebase' : '레포 ' + r.repo}${r.fb && r.hasToken ? ' (+ GitHub ' + r.repo + ')' : ''} · TV 이름 ${r.tv} · 키 ${r.hasKey ? '있음' : '없음'} · 토큰 ${r.hasToken ? '있음' : '없음'} · 마지막 확인 ${t}`;
     } catch (e) { $('#relayStatus').textContent = e.message; }
   }
   $('#relayBtn').onclick = async () => {

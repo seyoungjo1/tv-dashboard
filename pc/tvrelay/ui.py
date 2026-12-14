@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__, backup, bt, config, direct, grants, groups, outbox, photo, syncbat, tvindex, update, versions, video
-from .relay import LANES, Job, Relay, pair, pair_done
+from .relay import LANES, Job, Relay, pair, pair_done, store_name
 
 HERE = Path(__file__).resolve().parent
 RESTART_CODE = 75                  # cli.RESTART_CODE 와 같은 값 — 감시자가 이 코드를 보면 새 코드로 다시 띄운다
@@ -45,7 +45,7 @@ SERVER: list[Any] = [None]
 RESTART = threading.Event()
 STARTED_WITH = [""]
 RESTART_MSG = "프로그램이 v%s 로 업데이트됐습니다. 화면을 다시 시작해야 새 버전이 돕니다."
-BT_ONLY_MSG = "블루투스 전용 모드입니다 — GitHub 우편함을 쓰지 않습니다. TV 가까이(10m)에서 TV 가 켜져 있을 때 다시 하세요."
+BT_ONLY_MSG = "블루투스 전용 모드입니다 — 인터넷 우편함을 쓰지 않습니다. TV 가까이(10m)에서 TV 가 켜져 있을 때 다시 하세요."
 BT_STATE_AGE = 8.0                 # 블루투스 상태는 이만큼 기억 (연결 한 번에 몇 초 걸리므로)
 # Windows 레지스트리에 따라 .js 가 text/plain 이 되는 일이 있어 자주 쓰는 형식은 고정
 MIME = {"html": "text/html", "htm": "text/html", "js": "text/javascript", "mjs": "text/javascript", "css": "text/css",
@@ -179,7 +179,7 @@ class Api:
             ch.echo = echo
             ch.ping()
         except Exception as e:
-            echo("블루투스(%s) 연결 안 됨 — GitHub 로: %s" % (port, e))
+            echo("블루투스(%s) 연결 안 됨 — 인터넷 우편함으로: %s" % (port, e))
             with self.bt_lock:
                 self.bt_bad[tv] = now; self.bts.pop(tv, None)
             return None
@@ -364,7 +364,7 @@ class Api:
         cfg = config.set_mode(mode, self.root)
         self._relay = None
         self.forget_channels()
-        echo("중계 방식: %s" % ("블루투스 전용 (GitHub 를 쓰지 않음)" if cfg.bt_only else "자동 (직접 연결 → 블루투스 → GitHub)"))
+        echo("중계 방식: %s" % ("블루투스 전용 (인터넷 우편함을 쓰지 않음)" if cfg.bt_only else "자동 (직접 연결 → 블루투스 → 인터넷 우편함)"))
         return self.mode_info()
 
     def bt_pair(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -546,6 +546,7 @@ class Api:
                 "supervised": supervised(), "configured": cfg is not None, "error": err,
                 "repo": cfg.repo if cfg else config.DEFAULT_REPO, "tv": cfg.tv if cfg else config.DEFAULT_TV,
                 "tvs": list(cfg.all_tvs) if cfg else [], "mode": cfg.mode if cfg else "auto",
+                "hasToken": bool(cfg and cfg.token.strip()),
                 "cfgPath": str(config.path(self.root)), "root": str(self.root)}
 
     def setup(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -721,7 +722,7 @@ class Api:
                 if getattr(d, "kind", "") == "bt" and outbox.ids(self.root, d.tv):
                     threading.Thread(target=self.outbox_tick, args=(d.tv,), daemon=True).start()   # 쌓아 둔 것 보내기
             except Exception as e:
-                echo("직접 연결로 상태를 받지 못해 %s: %s" % ("마지막 상태를 보여 줍니다" if self.bt_only() else "GitHub 로 확인합니다", e))
+                echo("직접 연결로 상태를 받지 못해 %s: %s" % ("마지막 상태를 보여 줍니다" if self.bt_only() else "인터넷 우편함으로 확인합니다", e))
                 self._forget(d)
         if st is None and self.bt_only():
             st = self._offline_state()                     # 블루투스 전용: 닿지 않으면 마지막으로 받아 둔 목록(캐시)으로
@@ -812,13 +813,16 @@ class Api:
             raise ValueError("잘못된 경로")
         return self.preview.joinpath(*parts)
 
-    def _cache_put(self, rel: str, data: bytes, t: Any = None, local: bool = False) -> None:
+    def _cache_put(self, rel: str, data: bytes, t: Any = None, local: bool = False, thumb_of: str = "") -> None:
+        """thumb_of: TV 가 줄여 보낸 미리보기 그림이면 원본의 해시 — 원본이 그대로인 동안은 다시 받지 않는다"""
         f = self._cache_file(rel)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)
         with self._meta_lock:                               # 읽기·고치기·쓰기를 한 번에 (동시에 들어온 결과가 서로 지우지 않게)
             m = self._meta()
-            m[rel] = {"t": t, "s": len(data), "local": local, "h": versions.sha(data)}
+            m[rel] = {"t": t, "s": len(data), "local": local, "h": thumb_of.lower() if thumb_of else versions.sha(data)}
+            if thumb_of:
+                m[rel]["thumb"] = True
             self._save_meta(m)
 
     # ── TV 가 아직 받지 않은 올리기 ──
@@ -827,6 +831,9 @@ class Api:
     PREVIEW_JOB_MAX = 4 * 1024 * 1024       # 미리보기 작업 하나에 담는 크기 (작게 나눠야 받는 진행이 보이고, 하나가 늦어도 나머지는 먼저 뜬다)
     PREVIEW_JOB_FILES = 8                    # 미리보기 작업 하나에 담는 파일 수
     PREVIEW_AUTO_MAX = 2 * 1024 * 1024      # 화면을 열 때 저절로 받는 미리보기 파일 크기 (이보다 크면 눌렀을 때만)
+    THUMB_EXTS = ("jpg", "jpeg", "png", "webp", "gif", "bmp")
+    THUMB_MIN = 300 * 1024                   # 이보다 큰 그림은 미리보기용으로 TV 가 줄여 보낸다 (긴 변 THUMB_PX)
+    THUMB_PX = 1600
 
     def _load_queued(self) -> dict[str, dict[str, Any]]:
         try:
@@ -917,7 +924,9 @@ class Api:
         if body.get("auto"):
             # 화면을 열 때의 자동 미리보기(GitHub): 바뀐 것 중 작은 파일만 받는다. 큰 파일은 TV 가 GitHub 에 올리는 데 오래 걸려
             # 그동안 삭제·올리기가 줄을 서므로 자동으로는 받지 않는다 (missing 으로 알려 주고, 화면에서 눌렀을 때만)
-            big = [p for p in need if int((self.tree.get(p) or {}).get("s") or 0) > self.PREVIEW_AUTO_MAX]
+            thumbs = "thumb" in ((self._last_state or {}).get("caps") or [])     # TV 1.12.1~: 큰 그림도 줄여 보내므로 저절로 받아도 된다
+            big = [p for p in need if int((self.tree.get(p) or {}).get("s") or 0) > self.PREVIEW_AUTO_MAX
+                   and not (thumbs and p.rsplit(".", 1)[-1].lower() in self.THUMB_EXTS)]
             need = [p for p in need if p not in big]
             if not need:
                 return {"ready": not big, "missing": big, "count": 0}
@@ -943,7 +952,10 @@ class Api:
             for g in groups_:
                 job = Job()
                 for p in g:
-                    job.op("get", path=p)
+                    if p.rsplit(".", 1)[-1].lower() in self.THUMB_EXTS and size(p) > self.THUMB_MIN:
+                        job.op("get", path=p, preview=self.THUMB_PX)   # 큰 그림은 TV 가 줄여서 (1.12.1~, 예전 TV 는 원본)
+                    else:
+                        job.op("get", path=p)
                 id_ = self.relay().submit(job, lane=lane)
                 self.preview_jobs[id_] = g
                 self.preview_at[id_] = time.time()
@@ -1150,7 +1162,7 @@ class Api:
             try:
                 results = list(d.run_job(job, blobs).get("results") or [])
             except (OSError, ValueError, bt.BtError) as e:
-                echo("블루투스 연결이 안 돼 GitHub 로 보냅니다: %s" % e)
+                echo("블루투스 연결이 안 돼 인터넷 우편함으로 보냅니다: %s" % e)
                 self._forget(d)
                 return None
         for op, blob in (zip(job.ops, blobs) if not hasattr(d, "run_job") else ()):
@@ -1158,7 +1170,7 @@ class Api:
                 r = d.run_op(op, blob)
             except (OSError, ValueError) as e:              # 연결이 끊김
                 if not results:
-                    echo("직접 연결이 끊겨 GitHub 로 보냅니다: %s" % e)
+                    echo("직접 연결이 끊겨 인터넷 우편함으로 보냅니다: %s" % e)
                     self._forget(d)
                     return None
                 r = {"op": op.get("op"), "path": op.get("path"), "ok": False, "error": "연결이 끊겼습니다: %s" % e}
@@ -1312,7 +1324,7 @@ class Api:
                 st = md.state()
                 self._save_state_cache(main, st)
             except Exception as e:
-                echo("주 TV '%s' 직접 연결 실패 — GitHub 로: %s" % (main, e))
+                echo("주 TV '%s' 직접 연결 실패 — 인터넷 우편함으로: %s" % (main, e))
                 self._forget(md); md = None
         if st is None and mr is None:
             raise ValueError("주 TV '%s' 에 블루투스로 닿지 않습니다 — TV 가까이에서 다시 하세요" % main)
@@ -1377,7 +1389,7 @@ class Api:
                     fst = fd.state()
                     self._save_state_cache(f, fst)
                 except Exception as e:
-                    echo("'%s' 직접 연결 실패 — GitHub 로: %s" % (f, e))
+                    echo("'%s' 직접 연결 실패 — 인터넷 우편함으로: %s" % (f, e))
                     self._forget(fd); fd = None
             if fst is None and fr is not None:
                 fst = fr.state(config.tv_dir(self.root, f) / "state-cache.json")
@@ -1779,6 +1791,14 @@ class Api:
         if r is None:
             out: dict[str, Any] = {"pending": True}
             if not id_.startswith(("d-", outbox.PREFIX)):
+                try:
+                    rl = self.relay()
+                    out["store"] = store_name(rl.gh)
+                    pr = rl.progress().get(id_)
+                    if pr:
+                        out["got"], out["total"] = pr                    # TV 가 올린 바이트 / 전체 (받기 진행 막대)
+                except Exception:
+                    pass
                 ids = self._pending_ids()
                 if ids is not None:
                     out["ahead"] = len([i for i in ids if i < id_])          # TV 가 이것보다 먼저 처리할 작업 수
@@ -1792,8 +1812,11 @@ class Api:
                 if "data" in item:
                     p = str(item.get("path"))
                     blob = item.pop("data")
-                    self._cache_put(p, blob, t=(self.tree.get(p) or {}).get("t"))
-                    backup.record_put(self.root, self._cur_tv(), p, blob)   # TV 에서 받은 것도 백업에
+                    if item.get("thumb"):                    # TV 가 미리보기용으로 줄인 그림 (1.12.1~): 화면에만 쓰고 백업에는 넣지 않는다
+                        self._cache_put(p, blob, t=(self.tree.get(p) or {}).get("t"), thumb_of=str((self.tree.get(p) or {}).get("h") or ""))
+                    else:
+                        self._cache_put(p, blob, t=(self.tree.get(p) or {}).get("t"))
+                        backup.record_put(self.root, self._cur_tv(), p, blob)   # TV 에서 받은 것도 백업에
             with self.lock:
                 for p in self.preview_jobs.pop(id_, []):
                     if self.pending_paths.get(p) == id_:

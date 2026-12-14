@@ -12,10 +12,10 @@
             app:summary="켜면 같은 공유기의 PC도 Tailscale 을 통해서만 접속할 수 있습니다." />
     </PreferenceCategory>
 
-    <PreferenceCategory app:title="원격 중계 (다른 망에서 관리 · GitHub 경유)">
+    <PreferenceCategory app:title="원격 중계 (다른 망에서 관리 · Firebase 인터넷 우편함)">
         <SwitchPreferenceCompat app:key="relay_enabled" app:defaultValue="true"
             app:title="원격 중계 사용"
-            app:summary="PC 프로그램(tvrun.bat)에 아래 연결 코드를 입력하면 자동으로 연결됩니다. 자료는 TV 에만 저장됩니다." />
+            app:summary="PC 프로그램(tvrun.bat)에 아래 연결 코드를 입력하면 자동으로 연결됩니다. 내용은 암호화되어 지나가고 TV 가 받으면 지워집니다. 자료는 TV 에만 저장됩니다." />
         <Preference app:key="relay_code" app:title="연결 코드"
             app:summary="-" />
         <Preference app:key="relay_import" app:title="(선택) 중계 설정 파일(tvrelay.json) 불러오기"
@@ -24,13 +24,13 @@
             app:summary="새 연결 코드를 만들고 기존 연결(키·토큰)을 지웁니다." />
         <Preference app:key="relay_info" app:title="중계 상태" />
         <EditTextPreference app:key="relay_interval" app:defaultValue="10"
-            app:title="확인 주기(초)" app:useSimpleSummaryProvider="true" />
+            app:title="확인 주기(초) — 앱 1.11 이하 PC·GitHub 용 (Firebase 는 보내면 바로 받음)" app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="블루투스 받기 (TV 근처에서 · 인터넷 없이)">
         <SwitchPreferenceCompat app:key="bt_enabled" app:defaultValue="true"
             app:title="블루투스 받기 사용"
-            app:summary="TV 가 켜져 있는 동안 항상 받습니다. 짝짓기(페어링)한 PC 의 관리자 프로그램·직원 HTML 이 GitHub 없이 바로 보냅니다." />
+            app:summary="TV 가 켜져 있는 동안 항상 받습니다. 짝짓기(페어링)한 PC 의 관리자 프로그램·직원 HTML 이 인터넷 없이 바로 보냅니다." />
         <Preference app:key="bt_info" app:title="블루투스 받기 상태" app:summary="-" />
         <SwitchPreferenceCompat app:key="bt_visible" app:defaultValue="true"
             app:title="항상 찾을 수 있게 (짝짓기 대기)"

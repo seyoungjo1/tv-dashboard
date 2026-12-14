@@ -95,6 +95,14 @@ class FireStore(val box: String, private val ep: FireConfig.Ep = FireConfig.ep()
     private fun upsert(coll: String, id: String, fields: JSONObject) =
         commit(listOf(JSONObject().put("update", JSONObject().put("name", fullName(coll, id)).put("fields", fields))))
 
+    /** 받기 진행: Realtime DB b/<상자>/g/<tv>/<작업 id> = "올린 바이트/전체" (끝나면 지움). Firestore 읽기·쓰기 한도를 쓰지 않는다 */
+    override fun progress(tv: String, id: String, done: Long, total: Long) {
+        try {
+            val path = "g/${tvKey(tv)}/$id"
+            if (done < 0) db("DELETE", path) else db("PUT", path, JSONObject.quote("$done/$total"))
+        } catch (e: Exception) { Log.w("FireStore", "progress: ${e.message}") }
+    }
+
     private fun bump(branch: String) {
         val lane = lane(branch) ?: return
         db("PUT", "v/${lane.first}/${lane.second}", JSONObject.quote("${System.currentTimeMillis()}-${hex(3)}"))

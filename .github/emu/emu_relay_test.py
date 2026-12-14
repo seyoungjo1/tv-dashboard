@@ -174,6 +174,38 @@ def main() -> None:
     got = ((res or {}).get("results") or [{}])[0].get("data")
     check(got == big, "받기 줄로 TV 파일 내려받기 일치 — %.1f초" % dt)
 
+    # 3-b) 받기 진행: TV 가 조각을 올릴 때마다 Realtime DB 에 진행을 적는다 (PC 화면 막대) — 다 끝나면 지운다
+    seen = []
+    t = time.time()
+    gid_ = r.submit(Job().op("get", path="emu/fb_big.bin"), lane="get")
+    res = None
+    while time.time() - t < 180 and res is None:
+        pr = r.progress().get(gid_)
+        if pr:
+            seen.append(pr)
+        res = r.result(gid_)
+        time.sleep(0.1)
+    check(bool(seen) and seen[-1][1] == len(big), "받기 진행이 보임 (%d번, 마지막 %s)" % (len(seen), seen[-1] if seen else None))
+    time.sleep(1.6)
+    check(gid_ not in r.progress(), "받기가 끝나면 진행 기록이 지워짐")
+
+    # 3-c) 미리보기용 그림: TV 가 줄여 보낸다 (원본 6.7MB 사진을 TV 에 두고 preview=1600 으로 받기)
+    res, dt = send(Job().put("emu/fb_raw.jpg", raw), timeout=300)
+    check(bool(res and res.get("ok")), "원본 사진 %.1fMB TV 에 두기" % (len(raw) / 1048576))
+    res, dt = send(Job().op("get", path="emu/fb_raw.jpg", preview=1600), lane="get", timeout=300)
+    item = ((res or {}).get("results") or [{}])[0]
+    th = item.get("data") or b""
+    ok = False
+    try:
+        im = Image.open(io.BytesIO(th)); ok = max(im.size) <= 1600
+    except Exception:
+        pass
+    check(bool(item.get("thumb")) and ok and len(th) < len(raw) * 0.6,      # 시험 사진은 잡음이라 덜 줄어든다 (실제 사진은 훨씬 작아짐)
+          "미리보기 그림을 줄여 받음 — %.1fMB → %dKB, %.1f초" % (len(raw) / 1048576, len(th) // 1024, dt))
+    res, dt = send(Job().op("get", path="emu/fb_raw.jpg"), lane="get", timeout=300)
+    item = ((res or {}).get("results") or [{}])[0]
+    check(item.get("data") == raw and not item.get("thumb"), "다운로드(preview 없음)는 원본 그대로")
+
     # 4) 직원 업로드 도구 (도구 전용 상자)
     g = grants.new_grant("emu")
     gjob = Job()

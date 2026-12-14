@@ -112,6 +112,9 @@ class RelayClient(
         val blobs = LinkedHashMap<String, String>()
         var n = 0
         val buf = ByteArray(CHUNK)
+        val total = attachments.sumOf { it.second.length() }
+        var done = 0L
+        if (total > 0) api.progress(tv, id, 0, total)
         for ((entry, file) in attachments) {
             val names = JSONArray()
             val md = MessageDigest.getInstance("SHA-256")
@@ -125,6 +128,8 @@ class RelayClient(
                     val name = "d${n++}"
                     blobs[name] = api.createBlob(crypto.seal(plain, RelayCrypto.aad(tv, "res", id, name)))
                     names.put(name)
+                    done += len
+                    api.progress(tv, id, done, total)
                     if (len < buf.size) break
                 }
             }
@@ -134,6 +139,7 @@ class RelayClient(
         blobs["m"] = api.createBlob(crypto.seal(result.toString().toByteArray(Charsets.UTF_8), RelayCrypto.aad(tv, "res", id, "m")))
         val commit = api.createOrphanCommitOfBlobs(blobs, "res")
         api.replaceBranch(prefix("res") + id, commit)
+        if (total > 0) api.progress(tv, id, -1, total)
     }
 
     fun publishState(state: JSONObject, message: String = "state") {

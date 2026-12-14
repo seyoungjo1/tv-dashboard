@@ -20,4 +20,6 @@ interface GitStore {
     fun replaceBranch(branch: String, sha: String)
     /** 화면·로그에 보일 이름 */
     val label: String
+    /** 결과(내려받기 파일)를 올리는 중 진행 — PC 화면 막대용. done < 0 이면 끝(지움). GitHub 은 하지 않음 */
+    fun progress(tv: String, id: String, done: Long, total: Long) {}
 }

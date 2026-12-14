@@ -49,6 +49,8 @@
   .node { display:flex; align-items:center; gap:6px; padding:4px 8px; cursor:pointer; white-space:nowrap; border-radius:6px; margin:0 6px; }
   .node:hover { background:#f2f5f8; }
   .node.sel { background:var(--sel); }
+  .node.pick { background:#ffe3e3; box-shadow:inset 3px 0 0 #e03131; }
+  .pickbar { position:sticky; top:0; z-index:2; display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:0 6px 6px; padding:6px 8px; background:#fff5f5; border:1px solid #ffc9c9; border-radius:8px; font-size:12px; }
   .node.drop { background:#c8ecfa; outline:2px dashed var(--accent); }
   .node .tw { width:14px; color:var(--dim); font-size:11px; text-align:center; }
   .node .nm { overflow:hidden; text-overflow:ellipsis; }
@@ -244,12 +246,12 @@
   <div class="card">
     <h2 style="margin-top:0">1. 연결 방식</h2>
     <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-      <span class="seg" id="sMode"><button type="button" data-m="auto">인터넷 우편함 (어디서나)</button><button type="button" data-m="bt">블루투스만 (GitHub 없이 · TV 근처)</button></span>
+      <span class="seg" id="sMode"><button type="button" data-m="auto">인터넷 우편함 (어디서나)</button><button type="button" data-m="bt">블루투스만 (인터넷 없이 · TV 근처)</button></span>
     </div>
     <p class="hint" id="sModeHint">Firebase 를 우체통으로만 씁니다. 내용은 모두 암호화되고, TV 가 가져가면 바로 지워집니다. 자료는 TV 에만 저장되고 암호키는 자동으로 만들어집니다.</p>
     <div class="grid2">
       <div class="ghOnly"><label>(선택) GitHub 토큰 — 앱 1.11 이하 TV 에 보낼 때만. 비워도 됩니다</label><input type="password" id="sToken" placeholder="github_pat_… (비워도 됨)"></div>
-      <div class="ghOnly"><label>중계 레포</label><input type="text" id="sRepo"></div>
+      <div class="ghOnly"><label>(선택) GitHub 중계 레포 — 앱 1.11 이하 TV 용</label><input type="text" id="sRepo"></div>
       <div><label>TV 이름 (영문 · 새 이름을 넣으면 TV 가 하나 더 추가되고, 기존 TV 는 그대로 관리됩니다)</label><input type="text" id="sTv"></div>
     </div>
     <div id="setupMsg"></div>
@@ -388,7 +390,7 @@
     <button type="button" class="dt on" data-dt="jobs">전송 결과 <span class="pill off hidden" id="jobsBadge" style="font-size:11px;padding:1px 7px"></span></button>
     <button type="button" class="dt" data-dt="log">기록</button>
     <span class="hint" id="dockHint" style="flex:1;padding-left:8px">보냄 = TV 가 아직 가져가지 않음(꺼져 있으면 켜질 때 반영) · 반영됨 = 적용 완료 · 실패 = 적용 못 함 · 취소됨 = 업로드 초기화로 지움</span>
-    <button type="button" class="secondary" id="jobsReset" style="padding:4px 10px;font-size:12px" title="TV 가 아직 가져가지 않은 작업(보냄)을 GitHub 우편함에서 모두 지웁니다. 앞 작업이 막혀 뒤에 보낸 것이 반영되지 않을 때 쓰세요">업로드 초기화</button>
+    <button type="button" class="secondary" id="jobsReset" style="padding:4px 10px;font-size:12px" title="TV 가 아직 가져가지 않은 작업(보냄)을 우편함(Firebase · GitHub)에서 모두 지웁니다. 앞 작업이 막혀 뒤에 보낸 것이 반영되지 않을 때 쓰세요">업로드 초기화</button>
     <button type="button" class="icon" id="dockToggle" title="접기/펴기">▾</button>
   </div>
   <div class="dbody" id="dockJobs"><div id="jobsList" class="hint">아직 없습니다.</div></div>
@@ -439,7 +441,7 @@
 <div id="groupsPage" class="page hidden">
   <div class="card">
     <h3 style="margin-top:0">TV 그룹 — 주 TV 하나를 두고 나머지가 따라갑니다</h3>
-    <p class="hint">주 TV 에 올리기 · 삭제 · 이름 바꾸기를 하면 따르는 TV 들의 우편함(GitHub)에도 같은 작업을 넣습니다 — 꺼져 있던 TV 도 켜지면 받습니다.
+    <p class="hint">주 TV 에 올리기 · 삭제 · 이름 바꾸기를 하면 따르는 TV 들의 우편함에도 같은 작업을 넣습니다 — 꺼져 있던 TV 도 켜지면 받습니다.
       직원 도구로 주 TV 에 바로 올린 것까지 맞추려면 [지금 전체 맞추기]를 누르거나 주기(분)를 정하세요. 전체 맞추기는 주 TV 의 파일을 이 PC 백업에 받은 뒤 따르는 TV 에 다른 것만 보냅니다.
       TV 설정(화면 멘트 · 비밀번호 등)은 TV 마다 다르므로 따라가지 않습니다.</p>
     <div id="gList"></div>
@@ -448,10 +450,10 @@
 </div>
 <div id="connPage" class="page hidden">
   <div class="card"><div id="connInfo" class="hint"></div>
-    <div style="margin-top:12px;display:flex;gap:8px"><button id="toSetupBtn" class="secondary">토큰·레포 바꾸기 / 다시 연결</button></div></div>
+    <div style="margin-top:12px;display:flex;gap:8px"><button id="toSetupBtn" class="secondary">설정 바꾸기 / 다시 연결</button></div></div>
   <div class="card">
     <h3 style="margin-top:0">관리하는 TV</h3>
-    <p class="hint">TV 마다 이름이 다르고(우편함), GitHub 토큰·암호 열쇠는 같이 씁니다. 위쪽 TV 이름 칸에서 골라 관리하세요.
+    <p class="hint">TV 마다 이름이 다르고(우편함), 암호 열쇠는 같이 씁니다. 위쪽 TV 이름 칸에서 골라 관리하세요.
       [+ TV 추가] → 새 이름 → 그 TV 화면의 연결 코드로 연결하면 기존 TV 연결은 그대로 둔 채 한 대가 늘어납니다.
       <b>TV 두 대에 같은 이름을 쓰면 안 됩니다</b> (작업을 한 대만 가져가 다른 TV 에는 반영되지 않음).</p>
     <table id="tvList" style="width:100%"></table>
@@ -459,8 +461,8 @@
   </div>
   <div class="card">
     <h3 style="margin-top:0">⚡ 직접 연결 (Tailscale · 같은 망)</h3>
-    <p class="hint">GitHub 우편함은 TV 가 10초마다 확인하므로 10~30초가 걸립니다. PC 와 TV 가 <b>Tailscale</b>(TV 주소 100.x.x.x)이나 같은 망에 있으면
-      TV 앱의 관리 서버(포트 8080)로 <b>바로</b> 올리고·지우고·미리보기를 받습니다 (초 단위). 안 닿으면 저절로 GitHub 로 보내니 그대로 두어도 됩니다.<br>
+    <p class="hint">인터넷 우편함(Firebase)은 보내면 TV 가 곧바로 가져가지만, 큰 파일은 인터넷 속도만큼 걸립니다. PC 와 TV 가 <b>Tailscale</b>(TV 주소 100.x.x.x)이나 같은 망에 있으면
+      TV 앱의 관리 서버(포트 8080)로 <b>바로</b> 올리고·지우고·미리보기를 받습니다 (초 단위). 안 닿으면 저절로 인터넷 우편함으로 보내니 그대로 두어도 됩니다.<br>
       비밀번호는 TV 앱 ⚙ 설정의 <b>관리 비밀번호</b>입니다. 주소를 비워 두면 TV 가 알려 준 주소(Tailscale 먼저)를 차례로 찔러 봅니다.
       이 정보는 이 PC 의 <code>tv-direct.json</code> 에만 저장됩니다.</p>
     <table id="directList" style="width:100%"></table>
@@ -469,7 +471,7 @@
   <div class="card">
     <h3 style="margin-top:0">중계 방식</h3>
     <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <span class="seg" id="relayMode"><button type="button" data-m="auto">자동 (직접 연결 → 블루투스 → GitHub)</button><button type="button" data-m="bt">블루투스만 (GitHub 끄기)</button></span>
+      <span class="seg" id="relayMode"><button type="button" data-m="auto">자동 (직접 연결 → 블루투스 → 인터넷 우편함)</button><button type="button" data-m="bt">블루투스만 (인터넷 우편함 끄기)</button></span>
       <button class="secondary" id="outboxBtn" type="button">쌓아 둔 것 지금 보내기</button>
     </div>
     <p class="hint" id="relayModeHint" style="margin-top:8px"></p>
@@ -477,8 +479,8 @@
   <div class="card">
     <h3 style="margin-top:0">📶 블루투스 (TV 근처 · 인터넷 없이)</h3>
     <p class="hint">이 PC 와 TV 를 블루투스로 <b>짝짓기</b>하면(Windows 설정 → 블루투스 → 기기 추가 → TV 이름, 처음 한 번) 'Bluetooth 링크를 통한 표준 직렬 (COMn)' 포트가 생깁니다.
-      그 포트를 고르고 [시험] → [저장] 하면 인터넷·GitHub 없이 바로 보냅니다 (1~2 Mbps — JSON·HTML·그림은 몇 초, 동영상은 분 단위).
-      직접 연결(Tailscale)이 닿으면 그쪽을 먼저 쓰고, 둘 다 안 되면 GitHub 로 보냅니다. TV 앱 1.11.0 이상 · TV 설정의 '블루투스 받기' 가 켜져 있어야 합니다.</p>
+      그 포트를 고르고 [시험] → [저장] 하면 인터넷 없이 바로 보냅니다 (1~2 Mbps — JSON·HTML·그림은 몇 초, 동영상은 분 단위).
+      직접 연결(Tailscale)이 닿으면 그쪽을 먼저 쓰고, 둘 다 안 되면 인터넷 우편함으로 보냅니다. TV 앱 1.11.0 이상 · TV 설정의 '블루투스 받기' 가 켜져 있어야 합니다.</p>
     <table id="btList" style="width:100%"></table>
     <div id="btMsg" class="msg hidden" style="margin-top:8px"></div>
   </div>
@@ -514,7 +516,7 @@
       Python 없이 Edge·Chrome 에서 열어 png·js·json·html 을 한 번에 30MB 까지 올릴 수 있습니다(같은 이름은 덮어쓰기).
       유출·퇴사 시에는 [새로 발급]을 누르면 옛 HTML 은 더 이상 동작하지 않습니다.</p>
     <div id="grantList" class="hint">발급된 도구가 없습니다.</div>
-    <label>(선택) 업로드 도구 전용 GitHub 토큰 — 비우면 위의 토큰을 씁니다. 따로 두면 도구만 따로 막을 수 있습니다</label>
+    <label>(선택 · 앱 1.11 이하 TV 용) 업로드 도구 전용 GitHub 토큰 — 1.12.0 이상 TV 에 발급하는 도구는 GitHub 토큰을 쓰지 않습니다</label>
     <div style="display:flex;gap:8px"><input type="password" id="toolToken" placeholder="github_pat_… (tv-dashboard-relay · Contents 읽기·쓰기)"><button class="secondary" id="toolTokenBtn">저장</button></div>
   </div>
 </div>
@@ -525,7 +527,7 @@
   <input type="password" id="pw1" placeholder="비밀번호 (4자 이상)" autocomplete="new-password">
   <input type="password" id="pw2" placeholder="비밀번호 확인 (한 번 더)" autocomplete="new-password">
   <div id="pwFmt" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;font-size:13px">
-    <label><input type="radio" name="pwFmt" value="html" checked> <b>HTML 한 파일</b> — 브라우저로 열기 (GitHub · 블루투스)</label>
+    <label><input type="radio" name="pwFmt" value="html" checked> <b>HTML 한 파일</b> — 브라우저로 열기 (인터넷 · 블루투스)</label>
     <label><input type="radio" name="pwFmt" value="app"> <b>직원용 앱 (zip)</b> — 설치 없이 exe 실행, 검은 창 없음, Tailscale 내장 + 블루투스</label>
   </div>
   <div class="err" id="pwErr"></div>
@@ -668,7 +670,7 @@
     }
   }
   function renderConnInfo() {
-    $('#connInfo').innerHTML = (info.mode === 'bt' ? '중계 방식 <b>📶 블루투스만</b> (GitHub 를 쓰지 않음)' : `중계 레포 <b>${esc(info.repo)}</b>`) +
+    $('#connInfo').innerHTML = (info.mode === 'bt' ? '중계 방식 <b>📶 블루투스만</b> (인터넷 우편함을 쓰지 않음)' : `중계 <b>Firebase</b>` + (info.hasToken ? ` (앱 1.11 이하 TV 는 GitHub <b>${esc(info.repo)}</b>)` : '')) +
       ` · 지금 관리 중인 TV <b>${esc(info.tv)}</b>${(info.tvs || []).length > 1 ? ` (전체 ${info.tvs.length}대)` : ''}<br>설정 파일: <code>${esc(info.cfgPath)}</code> (암호키${info.mode === 'bt' ? '' : '·토큰'}이 들어 있으니 공유하지 마세요)`;
   }
   // ── 연결 방식: GitHub 우편함 / 블루투스만 ──
@@ -759,7 +761,7 @@
       <td><input class="dpw" type="password" placeholder="${t.hasPassword ? '저장됨 (바꿀 때만)' : 'TV 관리 비밀번호'}" style="width:140px"></td>
       <td style="white-space:nowrap"><label class="hint"><input type="checkbox" class="dauto"${t.auto ? ' checked' : ''}> 주소 자동</label>
         <label class="hint" style="margin-left:6px"><input type="checkbox" class="den"${t.enabled ? ' checked' : ''}> 사용</label></td>
-      <td style="text-align:right;white-space:nowrap"><button class="secondary ddtest">시험</button> <button class="ddsave">저장</button>${t.hasPassword ? ' <button class="secondary ddrm" title="주소·비밀번호를 지우고 GitHub 로만 보냅니다">지우기</button>' : ''}</td></tr>`).join('');
+      <td style="text-align:right;white-space:nowrap"><button class="secondary ddtest">시험</button> <button class="ddsave">저장</button>${t.hasPassword ? ' <button class="secondary ddrm" title="주소·비밀번호를 지우고 인터넷 우편함으로만 보냅니다">지우기</button>' : ''}</td></tr>`).join('');
   }
   $('#directList').addEventListener('click', async (e) => {
     const tr = e.target.closest('tr[data-dtv]'); if (!tr) return;
@@ -774,9 +776,9 @@
         else msg(m, `연결 실패: ${r.error}` + (r.tried?.length ? ` (시도: ${r.tried.join(', ')})` : ''), 'err');
       } else if (e.target.closest('.ddsave')) {
         await api('POST', '/api/direct', body);
-        msg(m, `'${body.tv}' 직접 연결 저장 — 닿으면 바로 보내고, 안 닿으면 GitHub 로 보냅니다`);
+        msg(m, `'${body.tv}' 직접 연결 저장 — 닿으면 바로 보내고, 안 닿으면 인터넷 우편함으로 보냅니다`);
         loadDirect(); loadState();
-      } else if (e.target.closest('.ddrm') && confirm(`'${body.tv}' 의 직접 연결 정보를 지울까요? (GitHub 로만 보냅니다)`)) {
+      } else if (e.target.closest('.ddrm') && confirm(`'${body.tv}' 의 직접 연결 정보를 지울까요? (인터넷 우편함으로만 보냅니다)`)) {
         await api('POST', '/api/direct', { tv: body.tv, remove: true });
         msg(m, `'${body.tv}' 직접 연결 지움`); loadDirect(); loadState();
       }
@@ -806,14 +808,14 @@
     $('#relayMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === r.mode));
     const q = Object.entries(r.outbox || {}).filter(([, n]) => n);
     $('#relayModeHint').innerHTML = (r.mode === 'bt'
-      ? '<b>블루투스만</b>: GitHub 우편함을 쓰지 않습니다. TV 가까이에서 블루투스로 바로 보내고, 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 TV 에 닿으면(30초마다 확인) 저절로 보냅니다. 화면의 파일 목록·미리보기는 마지막으로 받아 둔 것(캐시)으로 보입니다.'
-      : '<b>자동</b>: 직접 연결(Tailscale) → 블루투스 → GitHub 우편함 순서로 닿는 길을 씁니다. GitHub 가 막히면 [블루투스만] 으로 바꾸세요 (TV 연결·키는 그대로).') +
+      ? '<b>블루투스만</b>: 인터넷 우편함을 쓰지 않습니다. TV 가까이에서 블루투스로 바로 보내고, 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 TV 에 닿으면(30초마다 확인) 저절로 보냅니다. 화면의 파일 목록·미리보기는 마지막으로 받아 둔 것(캐시)으로 보입니다.'
+      : '<b>자동</b>: 직접 연결(Tailscale) → 블루투스 → 인터넷 우편함(Firebase) 순서로 닿는 길을 씁니다. 인터넷이 막히면 [블루투스만] 으로 바꾸세요 (TV 연결·키는 그대로).') +
       (q.length ? `<br>쌓아 둔 작업: ${q.map(([t, n]) => `${esc(t)} ${n}개`).join(' · ')}` : '');
     $('#outboxBtn').classList.toggle('hidden', !q.length);
   }
   $('#relayMode').onclick = async (e) => {
     const b = e.target.closest('[data-m]'); if (!b) return;
-    if (b.dataset.m === 'bt' && !confirm('GitHub 우편함을 끄고 블루투스로만 보낼까요?\nTV 에 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 TV 가까이에서 닿으면 보냅니다.')) return;
+    if (b.dataset.m === 'bt' && !confirm('인터넷 우편함을 끄고 블루투스로만 보낼까요?\nTV 에 닿지 않을 때 보낸 것은 이 PC 에 쌓아 두었다가 TV 가까이에서 닿으면 보냅니다.')) return;
     try { await api('POST', '/api/mode', { mode: b.dataset.m }); info = await api('GET', '/api/info'); renderConnInfo(); loadMode(); loadState(); }
     catch (er) { alert(er.message); }
   };
@@ -849,7 +851,7 @@
         else msg(m, `연결 실패 (${r.port}): ${r.error}`, 'err');
       } else if (e.target.closest('.bbsave')) {
         await api('POST', '/api/bt', body);
-        msg(m, `'${body.tv}' 블루투스 저장 — 닿으면 블루투스로, 안 닿으면 GitHub 로 보냅니다`);
+        msg(m, `'${body.tv}' 블루투스 저장 — 닿으면 블루투스로, 안 닿으면 인터넷 우편함으로 보냅니다`);
         loadBt(); loadState();
       } else if (e.target.closest('.bbrm') && confirm(`'${body.tv}' 의 블루투스 설정을 지울까요?`)) {
         await api('POST', '/api/bt', { tv: body.tv, remove: true });
@@ -1559,34 +1561,74 @@
   const entries = () => state?.tree || [];
   const entry = (p) => entries().find(e => e.p === p);
   const kids = (p) => entries().filter(e => parent(e.p) === p && e.p !== p);
+  // 여러 개 골라 지우기: Ctrl(⌘)+클릭 = 하나씩 더하기/빼기 · Shift+클릭 = 범위 · Delete 키 = 고른 것(없으면 지금 것) 지우기
+  const picked = new Set();
+  let pickAnchor = null;
   function renderTree() {
-    const out = [`<div class="node ${sel === '' ? 'sel' : ''}" data-p="" data-dir="1"><span class="tw">▾</span>🗄️ <span class="nm">자료 (TV)</span></div>`];
+    const pk = (p) => picked.has(p) ? ' pick' : '';
+    const out = [];
+    if (picked.size) out.push(`<div class="pickbar"><b>${picked.size}개 골랐습니다</b><button class="danger" data-pk="del" style="padding:3px 10px;font-size:12px">고른 것 삭제 (Delete)</button><button class="secondary" data-pk="clear" style="padding:3px 10px;font-size:12px">고르기 취소 (Esc)</button></div>`);
+    out.push(`<div class="node ${sel === '' ? 'sel' : ''}" data-p="" data-dir="1"><span class="tw">▾</span>🗄️ <span class="nm">자료 (TV)</span></div>`);
     const walk = (p, depth) => {
       for (const e of kids(p)) {
         const pad = 8 + depth * 16;
         if (e.d) {
           const o = open.has(e.p);
-          out.push(`<div class="node ${sel === e.p ? 'sel' : ''}" data-p="${esc(e.p)}" data-dir="1" style="padding-left:${pad}px"><span class="tw" data-tw="1">${o ? '▾' : '▸'}</span>📁 <span class="nm">${esc(base(e.p))}</span>${grantMap[e.p]?.status === 'active' ? '<span class="sz" title="직원용 업로드 도구 발급됨">🔑</span>' : ''}</div>`);
+          out.push(`<div class="node ${sel === e.p ? 'sel' : ''}${pk(e.p)}" data-p="${esc(e.p)}" data-dir="1" style="padding-left:${pad}px"><span class="tw" data-tw="1">${o ? '▾' : '▸'}</span>📁 <span class="nm">${esc(base(e.p))}</span>${grantMap[e.p]?.status === 'active' ? '<span class="sz" title="직원용 업로드 도구 발급됨">🔑</span>' : ''}</div>`);
           if (o) walk(e.p, depth + 1);
         } else {
-          out.push(`<div class="node ${sel === e.p ? 'sel' : ''}" data-p="${esc(e.p)}" style="padding-left:${pad + 14}px">${icon(e.p)} <span class="nm">${esc(base(e.p))}</span><span class="sz">${size(e.s)}</span></div>`);
+          out.push(`<div class="node ${sel === e.p ? 'sel' : ''}${pk(e.p)}" data-p="${esc(e.p)}" style="padding-left:${pad + 14}px">${icon(e.p)} <span class="nm">${esc(base(e.p))}</span><span class="sz">${size(e.s)}</span></div>`);
         }
       }
     };
     walk('', 1);
-    out.push('<div class="rootdrop" data-p="" data-dir="1">PC 탐색기에서 파일·폴더를 폴더 위에 끌어다 놓으면 그 폴더로 올라갑니다</div>');
+    out.push('<div class="rootdrop" data-p="" data-dir="1">PC 탐색기에서 파일·폴더를 폴더 위에 끌어다 놓으면 그 폴더로 올라갑니다<br>여러 개 지우기: <b>Ctrl+클릭</b>(하나씩) · <b>Shift+클릭</b>(범위)으로 고르고 <b>Delete</b> 키</div>');
     $('#treeBody').innerHTML = out.join('');
   }
   const icon = (p) => IMG.includes(ext(p)) ? '🖼️' : VID.includes(ext(p)) ? '🎬' : ['html','htm'].includes(ext(p)) ? '🌐' : ext(p) === 'json' ? '🧾' : '📄';
   $('#treeBody').addEventListener('click', (e) => {
+    const pb_ = e.target.closest('[data-pk]');
+    if (pb_) { if (pb_.dataset.pk === 'del') deletePicked(); else { picked.clear(); renderTree(); } return; }
     const n = e.target.closest('.node'); if (!n) return;
     const p = n.dataset.p;
+    if (p && (e.ctrlKey || e.metaKey || e.shiftKey)) {     // 여러 개 고르기 (폴더를 펴거나 접지 않는다)
+      if (e.shiftKey && pickAnchor != null) {
+        const rows = [...$('#treeBody').querySelectorAll('.node[data-p]')].map(x => x.dataset.p).filter(Boolean);
+        const a = rows.indexOf(pickAnchor), b = rows.indexOf(p);
+        if (a >= 0 && b >= 0) rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(q => picked.add(q));
+      } else {
+        if (!picked.size && sel && sel !== p && entry(sel)) picked.add(sel);   // 지금 고른 것부터 같이
+        picked.has(p) ? picked.delete(p) : picked.add(p);
+        pickAnchor = p;
+      }
+      renderTree(); return;
+    }
+    if (picked.size) picked.clear();
+    pickAnchor = p;
     // 폴더: ▸/▾ 또는 이미 고른 폴더를 다시 누르면 접기/펴기. 다른 폴더를 펴면 같은 단계의 다른 폴더는 접어 목록이 길어지지 않게
     if (n.dataset.dir && p) {
       if (e.target.dataset.tw || sel === p) { if (open.has(p)) { closeTree(p); renderTree(); if (sel === p) return; } else openOnly(p); }
       else openOnly(p);
     }
     select(p);
+  });
+  /** 고른 것(없으면 지금 고른 하나)을 한 작업으로 지운다. 폴더를 고르면 그 안의 것은 따로 넣지 않는다 */
+  function deletePicked() {
+    let list = picked.size ? [...picked] : (sel ? [sel] : []);
+    list = list.filter(p => p && entry(p) && !list.some(q => q !== p && p.startsWith(q + '/')));
+    if (!list.length) return;
+    const dirs = list.filter(p => entry(p)?.d).length;
+    const names = list.slice(0, 8).map(p => ' · ' + p).join('\n') + (list.length > 8 ? `\n … 외 ${list.length - 8}개` : '');
+    if (!confirm(`${list.length}개를 TV 에서 삭제할까요?${dirs ? ` (폴더 ${dirs}개는 안의 파일까지 모두)` : ''}\n\n${names}`)) return;
+    send(list.map(p => ({ op: 'delete', path: p, recursive: !!entry(p)?.d })), list.length === 1 ? '삭제: ' + list[0] : `삭제 ${list.length}개: ` + list.slice(0, 3).map(base).join(', ') + (list.length > 3 ? ' …' : ''));
+    const top = parent(list[0]);
+    picked.clear(); sel = top; renderTree(); renderPane(true);
+  }
+  document.addEventListener('keydown', (e) => {
+    const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (typing || $('#treeBody').offsetParent === null) return;      // 글 쓰는 중이거나 파일 화면이 아니면 그대로
+    if (e.key === 'Delete') { e.preventDefault(); deletePicked(); }
+    else if (e.key === 'Escape' && picked.size) { picked.clear(); renderTree(); }
   });
   function closeTree(p) { [...open].forEach(q => { if (q === p || q.startsWith(p + '/')) open.delete(q); }); }
   function openOnly(p) {
@@ -1841,14 +1883,16 @@
       const jobs = r.jobs || r.ids.map(id => ({ id, count: 0, bytes: 0 }));
       const totalN = r.count || jobs.reduce((a, j) => a + j.count, 0), totalB = jobs.reduce((a, j) => a + j.bytes, 0);
       const t0 = Date.now();
+      const prog = {};                                     // 작업 id → TV 가 지금까지 올린 바이트 (TV 1.12.1~ · Firebase)
       const mb = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB';
       const show = () => {
         const done = jobs.filter(j => !waiting.has(j.id));
-        const n = done.reduce((a, j) => a + j.count, 0), b = done.reduce((a, j) => a + j.bytes, 0);
+        const n = done.reduce((a, j) => a + j.count, 0), b = done.reduce((a, j) => a + j.bytes, 0) + [...waiting].reduce((a, id) => a + (prog[id] || 0), 0);
         const pct = totalB ? b / totalB : (totalN ? n / totalN : 0);
         const bar = '■'.repeat(Math.round(pct * 10)) + '□'.repeat(10 - Math.round(pct * 10));
         const sec = Math.round((Date.now() - t0) / 1000), el = sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`;
-        say(`TV 에서 바뀐 파일 받는 중… ${bar} ${n}/${totalN}개` + (totalB ? ` · ${mb(b)}/${mb(totalB)}` : '') + ` · ${el}` +
+        const up = Object.keys(prog).length ? (b > 0 ? ` · TV 가 올리는 중 ${mb(b / Math.max(1, sec))}/초` : '') : (sec >= 15 ? ' · TV 가 아직 올리기 시작 전 (또는 1.12.0 이하 TV)' : '');
+        say(`TV 에서 바뀐 파일 받는 중… ${bar} ${n}/${totalN}개` + (totalB ? ` · ${mb(b)}/${mb(totalB)}` : '') + ` · ${el}` + up +
             (r.ahead ? ` · TV 가 먼저 처리할 작업 ${r.ahead}개` : '') + (r.lane === 'get' ? '' : ' (업로드와 같은 줄 — TV 앱 1.11.4 부터 따로)'));
       };
       show();
@@ -1858,6 +1902,7 @@
         for (const id of [...waiting]) {
           const x = await api('GET', '/api/result?id=' + encodeURIComponent(id));
           if (!x.pending) waiting.delete(id);
+          else if (x.got != null) prog[id] = x.got;
         }
         show();
       }
@@ -1916,9 +1961,14 @@
     $('#tvLogo').src = logo && !missing.has('logo.png') ? prevUrl('logo.png') + '?t=' + logo.t : '/static/logo.png';
     const curMiss = cur && cur.index ? [...missing].filter(p => p.startsWith(cur.folder + '/')) : [];
     if (cur && cur.index && curMiss.length) {
-      content.innerHTML = `<div class="empty">「${esc(cur.title)}」 미리보기 파일 ${curMiss.length}개가 이 PC 에 없습니다<br><span class="hint">큰 파일은 TV 가 GitHub 에 올리는 데 오래 걸려(그동안 다른 작업이 기다림) 저절로 받지 않습니다</span><br><br><button type="button" id="tvFetch">TV 에서 받아 보기 (${missing.size}개)</button></div>`;
+      // 큰 파일이 아직 없어도 화면은 먼저 띄운다 (그 파일 자리만 비어 보임). 받기는 위 띠에서 — 다 받을 때까지 화면을 막지 않는다
+      const mbs = (curMiss.reduce((a, p) => a + (entry(p)?.s || 0), 0) / 1048576).toFixed(1);
+      content.innerHTML = `<div class="missbar" style="position:absolute;left:0;right:0;top:0;z-index:3;background:#fff8e1;border-bottom:2px solid #ffe08a;padding:12px 20px;font-size:26px">` +
+        `큰 파일 ${curMiss.length}개(${mbs}MB)는 아직 이 PC 에 없어 빈칸으로 보입니다 <button type="button" id="tvFetch" style="padding:6px 18px;font-size:24px">TV 에서 받아 보기</button> <span class="hint" id="tvFetchMsg"></span></div>` +
+        `<iframe src="${prevUrl(cur.folder + '/' + cur.index)}?t=${Date.now()}"></iframe>`;
       $('#tvFetch').onclick = async () => {
-        const say = (t) => { if (seq === tvSeq) content.innerHTML = `<div class="empty">${esc(t)}</div>`; };
+        $('#tvFetch').disabled = true;
+        const say = (t) => { const m = $('#tvFetchMsg'); if (seq === tvSeq && m) m.textContent = t; };
         if (await ensure([...missing], () => seq === tvSeq, say)) renderTv(true);
       };
       return;
@@ -1973,7 +2023,7 @@
     if (a === 'reload') return send([{ op: 'reload' }], 'TV 화면 새로고침');
     if (a === 'sample') { const n = prompt('만들 폴더 이름', '생산팀'); if (n) send([{ op: 'sample', path: join(p, n.trim()) }], '예제 대시보드: ' + n); return; }
     if (a === 'rename') { const n = prompt('새 이름', base(p)); if (n && n !== base(p)) send([{ op: 'rename', path: p, to: join(parent(p), n.trim()) }], '이름 변경: ' + p + ' → ' + n); return; }
-    if (a === 'delete') { const d = entry(p)?.d; if (confirm(`'${p}' ${d ? '폴더와 안의 모든 파일을' : '파일을'} 삭제할까요?`)) { send([{ op: 'delete', path: p, recursive: !!d }], '삭제: ' + p); sel = parent(p); } }
+    if (a === 'delete') { if (picked.size) { deletePicked(); return; } const d = entry(p)?.d; if (confirm(`'${p}' ${d ? '폴더와 안의 모든 파일을' : '파일을'} 삭제할까요?`)) { send([{ op: 'delete', path: p, recursive: !!d }], '삭제: ' + p); sel = parent(p); } }
   });
   $('#toggleTree').onclick = () => { $('#tree').classList.toggle('collapsed'); try { localStorage.setItem('treeHidden', $('#tree').classList.contains('collapsed') ? '1' : ''); } catch (_) {} };
   try { if (localStorage.getItem('treeHidden')) $('#tree').classList.add('collapsed'); } catch (_) {}
@@ -2006,7 +2056,7 @@
         renderJobs(); toast(desc + ' — ' + note); return null;
       }
       jobs.unshift({ id: r.id, at: Date.now(), desc: desc + (sk ? ` (${qd ? `이미 보낸 ${qd}개 · ` : ''}바뀌지 않은 ${sk - qd}개 건너뜀)` : ''), st: 'wait',
-                     note: r.direct ? (r.via === 'bt' ? '📶 블루투스로 바로 보냄' : '⚡ 직접 연결로 바로 보냄') : r.outbox ? '📶 쌓아 둠 — TV 에 블루투스로 닿으면 보냅니다' : 'GitHub 에 맡김 — TV 가 가져가면 반영됩니다' });
+                     note: r.direct ? (r.via === 'bt' ? '📶 블루투스로 바로 보냄' : '⚡ 직접 연결로 바로 보냄') : r.outbox ? '📶 쌓아 둠 — TV 에 블루투스로 닿으면 보냅니다' : '우편함에 맡김 — TV 가 가져가면 반영됩니다' });
       renderJobs(); toast(r.outbox ? '📶 TV 에 닿지 않아 쌓아 두었습니다 — ' + desc + '\nTV 가까이에서 닿으면 저절로 보냅니다' : r.direct ? (r.via === 'bt' ? '📶' : '⚡') + ' TV 에 바로 반영했습니다 — ' + desc : '보냈습니다 — ' + desc + '\nTV 가 가져가면 반영됩니다 (결과는 아래 [전송 결과])'); poll(r.id); return r.id;
     } catch (e) { alert(e.message); }
     finally { setTimeout(() => inflight.delete(key), 1500); }
@@ -2023,9 +2073,9 @@
           // 기다리는 동안: 몇 분째인지 · TV 가 먼저 처리할 작업이 몇 개인지 · TV 가 가져가 처리 중인지 (TV 중계 오류가 있으면 그것도)
           if (j && j.st === 'wait' && !j.lost) {
             const sec = Math.round((Date.now() - j.at) / 1000), el = sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`;
-            const where = r.inBox === false ? 'TV 가 가져가 처리 중' : r.ahead ? `TV 가 먼저 처리할 작업 ${r.ahead}개 대기` : r.ahead === 0 ? 'TV 가 다음 확인(10초마다) 때 가져감' : '';
+            const where = r.inBox === false ? 'TV 가 가져가 처리 중' + (r.got != null ? ` (${Math.round(r.got / Math.max(1, r.total) * 100)}%)` : '') : r.ahead ? `TV 가 먼저 처리할 작업 ${r.ahead}개 대기` : r.ahead === 0 ? (r.store === 'Firebase' ? 'TV 가 곧 가져감' : 'TV 가 다음 확인(10초마다) 때 가져감') : '';
             const rerr = state?.relay?.error && state.relay.errorAt > (state.relay.jobAt || 0) && Date.now() - state.relay.errorAt < 600000 ? ` · ⚠ TV 오류: ${state.relay.error}` : '';
-            j.note = `GitHub 에 맡김 · ${el}째 기다리는 중` + (where ? ' · ' + where : '') + rerr;
+            j.note = `${r.store || '우편함'} 에 맡김 · ${el}째 기다리는 중` + (where ? ' · ' + where : '') + rerr;
             renderJobs();
           }
           continue;
@@ -2045,12 +2095,12 @@
         if (!j) continue;
         // PC 프로그램과 잠깐 끊김(다시 시작·업데이트 중 등) — 작업은 GitHub 에 그대로 있으니 계속 확인한다. 안내를 'Failed to fetch' 로 덮어 두지 않는다
         const net = e instanceof TypeError || /fetch|network|닿지 않았/i.test(e.message);
-        if (net) { if (!j.lost) j.lost = j.note; j.note = 'PC 프로그램과 잠깐 연결이 끊겨 다시 확인하는 중… (작업은 GitHub 에 그대로 있습니다)'; }
+        if (net) { if (!j.lost) j.lost = j.note; j.note = 'PC 프로그램과 잠깐 연결이 끊겨 다시 확인하는 중… (작업은 우편함에 그대로 있습니다)'; }
         else j.note = e.message;
         renderJobs();
       }
     }
-    if (j) { j.note = 'TV 가 아직 가져가지 않았습니다 — GitHub 에 맡겨져 있어 TV 가 켜지면 반영됩니다'; renderJobs(); }
+    if (j) { j.note = 'TV 가 아직 가져가지 않았습니다 — 우편함에 맡겨져 있어 TV 가 켜지면 반영됩니다'; renderJobs(); }
   }
   function renderJobs() {
     const tm = (t) => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
@@ -2077,7 +2127,7 @@
   // [업로드 초기화] TV 가 아직 가져가지 않은 작업을 우편함에서 모두 지운다 — 맨 앞 작업이 TV 에서 계속 실패하면 뒤 작업이 전부 멈추므로
   $('#jobsReset').onclick = async () => {
     const n = jobs.filter(j => j.st === 'wait').length;
-    if (!confirm('업로드 초기화\n\nTV 가 아직 가져가지 않은 작업(보냄)을 GitHub 우편함에서 모두 지웁니다' +
+    if (!confirm('업로드 초기화\n\nTV 가 아직 가져가지 않은 작업(보냄)을 우편함에서 모두 지웁니다' +
                  (n ? ` (이 화면에 '보냄' ${n}개)` : '') + '.\n그룹으로 같이 받는 TV 의 작업도 같이 지웁니다.\n\n' +
                  '앞 작업이 막혀 뒤에 보낸 것이 반영되지 않을 때 쓰세요.\n지운 작업은 TV 에 반영되지 않으니, 필요한 것은 초기화 뒤 다시 보내 주세요.\n\n초기화할까요?')) return;
     const b = $('#jobsReset'); b.disabled = true;

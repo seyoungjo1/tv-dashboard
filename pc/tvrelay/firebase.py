@@ -336,6 +336,28 @@ class Fire:
             self._vcache[tvk] = (time.time(), v)
         return v
 
+    def progress(self, tv: str, max_age: float = 1.5) -> dict[str, tuple[int, int]]:
+        """TV 가 결과(내려받기 파일)를 올리는 중인 진행 {작업 id: (올린 바이트, 전체)} — Realtime DB b/<상자>/g/<tv> (TV 1.12.1~)"""
+        key = "g:" + tv
+        with self._lock:
+            c = self._vcache.get(key)
+            if c and time.time() - c[0] < max_age:
+                return c[1]
+        out: dict[str, tuple[int, int]] = {}
+        try:
+            d = self._db("GET", "g/%s" % tv.replace(".", ",")) or {}
+            for k, v in (d.items() if isinstance(d, dict) else []):
+                try:
+                    a, b = str(v).split("/", 1)
+                    out[k] = (int(a), int(b))
+                except ValueError:
+                    pass
+        except FireError:
+            pass
+        with self._lock:
+            self._vcache[key] = (time.time(), out)
+        return out
+
     def _query_refs(self, prefix: str, field: str = "n", eq: str | None = None, limit: int = 0) -> list[dict[str, Any]]:
         if eq is not None:
             where = {"fieldFilter": {"field": {"fieldPath": field}, "op": "EQUAL", "value": {"stringValue": eq}}}

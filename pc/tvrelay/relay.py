@@ -51,6 +51,12 @@ def tv_on_fire(fire: "firebase.Fire", tv: str) -> bool:
     return on
 
 
+def store_name(gh: Any) -> str:
+    """지금 먼저 쓰는 길 — 화면 표시용 ("Firebase" · "GitHub")"""
+    p = gh.primary if isinstance(gh, firebase.Dual) else gh
+    return "Firebase" if isinstance(p, firebase.Fire) else "GitHub"
+
+
 def make_store(cfg: RelayConfig):
     """이 TV 로 보낼 저장소. Firebase 를 쓰는 TV 면 Firebase 가 먼저, 아니면 GitHub 가 먼저 (읽기·지우기는 둘 다 본다)."""
     github = _github(cfg) if cfg.token.strip() and not cfg.bt_only else None
@@ -212,6 +218,13 @@ class Relay:
         if echo:
             echo("시간 안에 TV 응답이 없습니다 — TV 가 켜져 있고 인터넷·원격 중계 설정이 되어 있는지 확인하세요. (작업은 TV 가 켜지면 처리됩니다)")
         return None
+
+    def progress(self) -> dict[str, tuple[int, int]]:
+        """TV 가 결과를 올리는 중인 진행 (Firebase 만, 없으면 빈 dict)"""
+        for st in _stores(self.gh):
+            if isinstance(st, firebase.Fire):
+                return st.progress(self.tv)
+        return {}
 
     # ── TV 상태 ──
     def state(self, cache: Path | None = None) -> dict[str, Any] | None:

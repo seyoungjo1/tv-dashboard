@@ -366,7 +366,7 @@ object RelayWorker {
         .apply { if (withTree) put("tree", ops.tree()) }
         .put("grants", grantsJson(ops))
         .put("bt", BtServer.json(ctx))
-        .put("caps", JSONArray().put("get-lane").put("firebase"))   // PC 에 알림: 받기 작업은 get 줄로 · Firebase 중계를 본다
+        .put("caps", JSONArray().put("get-lane").put("firebase").put("thumb"))   // PC 에 알림: 받기 작업은 get 줄로 · Firebase 중계를 본다 · 미리보기 그림은 줄여 보냄(1.12.1)
         .put("relay", JSONObject()                          // TV 중계 상태 — PC 화면에 '왜 안 가져가는지' 를 보여 준다
             .put("error", lastError).put("errorAt", lastErrorAt).put("jobAt", lastJobAt)
             .put("get", getStatus).put("dev", devId).put("via", JSONArray(lanes.map { it.name })))
@@ -573,7 +573,7 @@ object RelayWorker {
         try {
             c.writeResult(job.id, result, attachments, alive = { (c as? RelayClient)?.alive(job) ?: true })
         } finally {
-            attachments.forEach { it.second.takeIf { f -> f.name.startsWith("get-") }?.delete() }
+            attachments.forEach { it.second.takeIf { f -> f.name.startsWith("get-") || f.name.startsWith("thumb-") }?.delete() }
         }
         c.deleteJob(job)
         if (!readOnly) markDirty()
@@ -627,6 +627,16 @@ object RelayWorker {
             "index" -> r.put("index", indexSince(ctx, ops, op.optString("id", "").ifEmpty { null }, op.optLong("gen", 0)))
             "get" -> {
                 val src = ops.file(op.getString("path"))
+                // PC 미리보기: 그림은 줄여서 (원본 16MB 를 TV 인터넷으로 올리면 몇 분) — 결과에 thumb 표시, PC 는 백업에 넣지 않는다
+                val maxPx = op.optInt("preview", 0)
+                if (maxPx > 0) {
+                    val t = try { PreviewShrink.shrink(src, maxPx, ctx.cacheDir) } catch (e: Throwable) { Log.w(TAG, "preview shrink", e); null }
+                    if (t != null) {
+                        r.put("name", src.name).put("thumb", true).put("origSize", src.length())
+                        attachments.add(r to t)
+                        return
+                    }
+                }
                 // 보내는 동안 파일이 바뀌어도 섞이지 않도록 복사본에서 보낸다
                 ops.ensureSpace(ctx.cacheDir, src.length())
                 val copy = File(ctx.cacheDir, "get-" + UUID.randomUUID())
