@@ -89,9 +89,13 @@ class RelayGitHubTest {
             return if (v == null) Reply(404, js(JSONObject().put("message", "Not Found")))
             else Reply(200, js(JSONObject().put("object", JSONObject().put("sha", v))))
         }
-        if (m == "GET" && (path.startsWith("git/commits/") || path.startsWith("git/trees/"))) {
-            val o = synchronized(objects) { objects[path.substringAfterLast('/')] }
-            return Reply(200, js(o as JSONObject))
+        if (m == "GET" && path.startsWith("git/commits/")) {           // 실제 GitHub 처럼 tree 는 {sha} 객체로
+            val o = synchronized(objects) { objects[path.substringAfterLast('/')] } as JSONObject
+            return Reply(200, js(JSONObject().put("sha", path.substringAfterLast('/')).put("tree", JSONObject().put("sha", o.getString("tree")))))
+        }
+        if (m == "GET" && path.startsWith("git/trees/")) {
+            val o = synchronized(objects) { objects[path.substringAfterLast('/')] } as JSONObject
+            return Reply(200, js(o))
         }
         if (m == "GET" && path.startsWith("git/blobs/")) {
             val s = path.removePrefix("git/blobs/")
