@@ -249,3 +249,40 @@ def pair_done(cfg: RelayConfig, branch: str, gh: GitHub | None = None) -> bool:
 
 def read_local(path: str | Path) -> bytes:
     return Path(path).read_bytes()
+
+
+SWEEP_MAX_AGE = 24 * 3600     # 하루 지난 브랜치는 지운다
+
+
+def sweep(gh: GitHub, max_age: float = SWEEP_MAX_AGE, now: float | None = None) -> list[str]:
+    """중계 레포 청소: 만든 지 하루(max_age)가 지난 작업·결과·받기·업로드·연결 코드 브랜치를 TV 이름과 상관없이 모두 지운다.
+    TV 는 자기 이름 앞으로 온 것만 정리하므로, 안 쓰는 TV 이름(예전 이름 · 꺼진 그룹 TV) 앞으로 간 작업은 영원히 남았다.
+    TV 상태(relay/<tv>/state)는 지우지 않는다 — TV 가 꺼져 있을 때 마지막 파일 목록을 보여 주는 데 쓴다.
+    돌려주는 값: 지운 브랜치 이름"""
+    import calendar
+    now = now or time.time()
+    gone: list[str] = []
+    for branch, sha in gh.matching("relay"):
+        parts = branch.split("/")
+        if len(parts) < 3 or parts[0] != "relay" or parts[-1] == "state":
+            continue
+        t: float | None = None
+        head = parts[-1].split("-")[0]
+        if len(head) == 13 and head.isdigit():                      # 작업 id = <만든 시각 ms>-<임의>
+            t = int(head) / 1000
+        else:                                                       # 연결 코드 등: 커밋 시각으로
+            try:
+                d = gh._json("GET", "git/commits/" + sha)
+                ds = ((d or {}).get("committer") or {}).get("date")
+                if ds:
+                    t = calendar.timegm(time.strptime(ds, "%Y-%m-%dT%H:%M:%SZ"))
+            except Exception:
+                t = None
+        if t is not None and now - t > max_age:
+            try:
+                gh.delete_branch(branch)
+                gone.append(branch)
+            except Exception:
+                pass
+    return gone
+

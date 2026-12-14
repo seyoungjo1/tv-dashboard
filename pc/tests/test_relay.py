@@ -462,3 +462,28 @@ class MultiTvTest(unittest.TestCase):
         # 자동 업로드 .bat 은 만들 때의 TV 로
         name, data = syncbat.make(root, "원가", "osan2")
         self.assertIn(b"--tv osan2", data); self.assertTrue(name.endswith("_osan2.bat"))
+
+
+class SweepTest(unittest.TestCase):
+    def test_sweep_deletes_day_old_branches_of_every_tv_but_keeps_state(self):
+        import time as _t
+        from tvrelay.relay import sweep
+        fake = FakeGitHub()
+        try:
+            gh = GitHub("o/relay", "tok", base=fake.base)
+            c = gh.create_orphan_commit({"m": b"x"}, "x")
+            old = int((_t.time() - 2 * 86400) * 1000)
+            new = int(_t.time() * 1000)
+            names = ["relay/osan/job/%d-aaaaaa" % old, "relay/osan-she/job/%d-bbbbbb" % old, "relay/osan1/res/%d-cccccc" % old,
+                     "relay/osan1/get/%d-dddddd" % old, "relay/osan1/up/g1/%d-eeeeee" % old,
+                     "relay/osan1/job/%d-ffffff" % new, "relay/osan1/state", "relay/osan/state", "relay/pair/abcdef", "main"]
+            for n in names:
+                gh.create_branch(n, c)
+            gone = sweep(gh)
+            self.assertEqual(sorted(gone), sorted(names[:5]))
+            left = sorted(b for b, _ in gh.matching("relay"))
+            self.assertEqual(left, sorted(["relay/osan1/job/%d-ffffff" % new, "relay/osan1/state", "relay/osan/state", "relay/pair/abcdef"]))
+            # 연결 코드(시각이 이름에 없음)는 커밋 시각으로: 하루 뒤라고 치면 지운다
+            self.assertEqual(sweep(gh, now=_t.time() + 2 * 86400), ["relay/osan1/job/%d-ffffff" % new, "relay/pair/abcdef"])
+        finally:
+            fake.close()
