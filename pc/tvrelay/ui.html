@@ -1288,6 +1288,9 @@
     const loadPanels = async () => { try { const c = await get('현황판.json'); if (c === null) return false; const j = JSON.parse(c);
       if (Array.isArray(j?.panels) && j.panels.length && !ssPanelsDirty) { ssPanels = j.panels.slice(0, 4).map(normPanel); ssRenderPanels(); } ssPanelsKnown = true; return true; } catch (_) { return false; } };
     await loadPanels();
+    // 미리보기는 받아 둔 내용으로 바로 띄운다 — 예전에는 TV 에서 최신 내용을 받은 뒤에야 띄워, TV 작업이 밀려 있으면 몇 분씩 빈 화면이었다.
+    // TV 에서 새 내용이 오면 아래에서 다시 그린다
+    if (ssDir === dir) showSsFrame(dir);
     ta.readOnly = !ssNoticeKnown;
     ta.placeholder = ssNoticeKnown ? '한 줄에 공지 하나 (위에서부터 5개까지 표시)\n예) 10월 정기교육은 14일에 진행됩니다.' : 'TV 에서 지금 공지를 불러오는 중… (10~20초)';
     ssCount();
@@ -1324,9 +1327,13 @@
     await Promise.all(files.map(async (n) => { try { const r = await fetch(prevUrl(dir + '/' + n), { method: 'HEAD' }); if (r.ok) ssHave.add(n); } catch (_) {} }));
     if (!ssVidsDirty) { ssVids = list; ssRenderVids(); }           // 받는 동안 직접 고쳤으면 고친 목록을 그대로 둔다
     else say('TV 에서 받은 재생 목록 대신, 지금 고치고 있는 목록을 그대로 둡니다.');
+    showSsFrame(dir);
+    ssCount(); $('#ssSave').disabled = false;
+  }
+  // 화면보호기 미리보기 창: PC 에 받아 둔 내용(/data/…)으로 그린다
+  function showSsFrame(dir) {
     $('#ssFrame').src = `/ss/index.html?preview=1&folder=${encodeURIComponent(dir)}&title=${encodeURIComponent(tvTitleText())}${state?.settings?.dark_mode ? '&dark=1' : ''}` +
       `&message=${encodeURIComponent(((m) => !m || m === '오산공장 dashboard 터치시 접속됩니다' ? '' : m)((state?.settings?.idle_message || '').trim()))}&t=${Date.now()}`;
-    ssCount(); $('#ssSave').disabled = false;
   }
   $('#ssFrame').addEventListener('load', () => setTimeout(ssPushPanels, 500));
   // ── 화면보호기 화면(페이지) 배포: PC 프로그램의 screensaver/ 사본을 TV 의 _screensaver/ 로. TV 는 그 폴더가 있으면 내장 대신 그 페이지를 띄운다 ──
@@ -1648,7 +1655,8 @@
     const seq = ++previewSeq;
     if (e.d) {
       const idx = sel ? kids(sel).find(k => !k.d && /^index\.html?$/i.test(base(k.p))) : null;
-      pb.innerHTML = (sel ? `<div class="idxdrop" title="눌러서 파일을 고를 수도 있습니다"><b>📄 index.html 넣기</b><br>HTML 파일을 여기에 끌어다 놓으면 <b>파일 이름과 상관없이</b> 이 폴더의 index.html 로 올라갑니다` +
+      const idxOk = sel && !isMain(sel.split('/')[0]) && !sel.startsWith('_');      // 화면보호기(main)·_screensaver 폴더에는 index 칸을 두지 않는다
+      pb.innerHTML = (idxOk ? `<div class="idxdrop" title="눌러서 파일을 고를 수도 있습니다"><b>📄 index.html 넣기</b><br>HTML 파일을 여기에 끌어다 놓으면 <b>파일 이름과 상관없이</b> 이 폴더의 index.html 로 올라갑니다` +
         `<br><span class="hint">${idx ? `지금: ${esc(base(idx.p))} (${size(idx.s)}) — 새 파일로 바뀝니다` : '지금 이 폴더에는 index.html 이 없습니다'}</span></div>` : '') +
         '<div class="tiles">' + kids(e.p).map(k => `<div class="tile" data-go="${esc(k.p)}"><div class="ic">${k.d ? '📁' : icon(k.p)}</div>${esc(base(k.p))}<div class="hint">${k.d ? '' : size(k.s)}</div></div>`).join('') +
         '</div>' + (kids(e.p).length ? '' : '<div class="loading">비어 있습니다. 파일을 여기로 끌어다 놓으세요.</div>');
@@ -1805,7 +1813,7 @@
       if (r.ready) return true;
       say(`TV 에서 바뀐 파일 ${r.count}개를 받는 중…`);
       const waiting = new Set(r.ids);
-      for (let i = 0; i < 100 && waiting.size; i++) {
+      for (let i = 0; i < 400 && waiting.size; i++) {     // TV 가 GitHub 에 올리는 데 몇 분 걸릴 수 있다 (화면을 떠나도 PC 프로그램이 결과를 받아 둔다)
         await new Promise(res => setTimeout(res, 3000));
         if (!alive()) return false;
         for (const id of [...waiting]) {

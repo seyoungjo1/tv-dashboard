@@ -95,6 +95,8 @@ class Api:
         self.preview_jobs: dict[str, list[str]] = {}     # 미리보기 작업 id → 받는 경로들
         self.preview_done: set[str] = set()
         self.pending_paths: dict[str, str] = {}           # 받는 중인 경로 → 작업 id (같은 파일을 두 번 받지 않게)
+        self.preview_at: dict[str, float] = {}             # 미리보기 작업 id → 보낸 시각 (preview-jobs.json 에 남긴다)
+        self.preview_res_lock = threading.Lock()           # 화면과 수거 스레드가 같은 결과를 동시에 받지 않게
         self.tree: dict[str, dict[str, Any]] = {}
         self.grant_jobs: dict[str, str] = {}               # 도구 등록 작업 id → 폴더
         self.bk: dict[str, Any] = {}                        # 백업/복원 진행 상황
@@ -398,7 +400,7 @@ class Api:
         self.tree = {}
         self._last_state = None
         self._state_at = 0.0
-        self.preview_jobs, self.preview_done, self.pending_paths = {}, set(), {}
+        self._load_preview_jobs()
         self.recent = {}
         self.queued = self._load_queued()
         self.preview.mkdir(parents=True, exist_ok=True)
@@ -418,6 +420,67 @@ class Api:
     @property
     def queued_file(self) -> Path:
         return self.tvdir / "queued.json"
+
+    @property
+    def preview_jobs_file(self) -> Path:
+        return self.tvdir / "preview-jobs.json"
+
+    PREVIEW_JOB_MAX_AGE = 3 * 3600                         # 이보다 오래 TV 가 답하지 않은 미리보기 받기는 잊고 다시 요청할 수 있게
+
+    def _load_preview_jobs(self) -> None:
+        """미리보기 받기 작업 기록을 파일에서 — 프로그램을 다시 시작해도 TV 가 이미 받고 있는 파일을 또 요청하지 않는다
+        (예전에는 다시 시작할 때마다 같은 파일 수십 개를 다시 요청해, TV 가 같은 것을 GitHub 에 또 올리느라 업로드가 10분씩 밀렸다)"""
+        self.preview_jobs, self.preview_done, self.pending_paths = {}, set(), {}
+        self.preview_at: dict[str, float] = {}
+        try:
+            d = json.loads(self.preview_jobs_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        now = time.time()
+        for id_, v in (d.items() if isinstance(d, dict) else []):
+            if not isinstance(v, dict) or now - float(v.get("at") or 0) > self.PREVIEW_JOB_MAX_AGE:
+                continue
+            paths = [str(x) for x in v.get("paths") or []]
+            self.preview_jobs[id_] = paths
+            self.preview_at[id_] = float(v.get("at") or now)
+            for x in paths:
+                self.pending_paths[x] = id_
+
+    def _save_preview_jobs(self) -> None:
+        try:
+            self.preview_jobs_file.parent.mkdir(parents=True, exist_ok=True)
+            self.preview_jobs_file.write_text(json.dumps(
+                {i: {"paths": ps, "at": self.preview_at.get(i, time.time())} for i, ps in self.preview_jobs.items()},
+                ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def collect_previews(self) -> int:
+        """TV 가 올린 미리보기 결과를 화면과 상관없이 가져와 캐시에 넣는다 (화면이 기다리다 포기했거나 다른 폴더로 가도).
+        안 가져가면 결과가 GitHub 에 남고, 다음에 같은 파일을 또 요청하게 된다. 돌려주는 값: 가져온 작업 수"""
+        if not self.preview_jobs or self.bt_only():
+            return 0
+        now = time.time()
+        with self.lock:
+            old = [i for i in self.preview_jobs if now - self.preview_at.get(i, now) > self.PREVIEW_JOB_MAX_AGE]
+            for id_ in old:
+                for x in self.preview_jobs.pop(id_, []):
+                    if self.pending_paths.get(x) == id_:
+                        self.pending_paths.pop(x, None)
+            if old:
+                self._save_preview_jobs()
+        fin = getattr(self.relay(), "finished", None)
+        ready = [i for i in list(self.preview_jobs) if fin is None or i in fin()]
+        n = 0
+        for id_ in ready:
+            try:
+                if not self.result(id_).get("pending"):
+                    n += 1
+            except Exception as e:
+                echo("미리보기 결과 받기 실패 (%s): %s" % (id_, e))
+        if n:
+            echo("미리보기 결과 %d개를 TV 에서 받아 캐시에 넣음" % n)
+        return n
 
     def tvs(self) -> dict[str, Any]:
         """이 PC 가 관리하는 TV 들과 마지막 상태 (저장해 둔 것 — 빠르게)"""
@@ -819,10 +882,13 @@ class Api:
                     job.op("get", path=p)
                 id_ = self.relay().submit(job)
                 self.preview_jobs[id_] = g
+                self.preview_at[id_] = time.time()
                 for p in g:
                     self.pending_paths[p] = id_
                 ids.add(id_)
                 echo("미리보기용으로 TV 에서 %d개 받는 중… (%s)" % (len(g), id_))
+            if groups_:
+                self._save_preview_jobs()
             if not ids:
                 return {"ready": not big, "missing": big}
         return {"ids": sorted(ids), "count": len(need), "missing": big}
@@ -1519,6 +1585,7 @@ class Api:
                 for p in self.preview_jobs.pop(id_, []):
                     if self.pending_paths.get(p) == id_:
                         self.pending_paths.pop(p, None)
+            self._save_preview_jobs()
         self._state_at = 0.0                                # 다음 상태 확인은 바로
         total = sum(counts.values())
         echo("업로드 초기화: TV 가 아직 가져가지 않은 작업 %d개를 지웠습니다 (%s)%s" % (
@@ -1529,6 +1596,12 @@ class Api:
         return {"ok": True, "removed": total, "tvs": counts, "ids": ids, "errors": errors}
 
     def result(self, id_: str) -> dict[str, Any]:
+        if id_ in self.preview_jobs or id_ in self.preview_done:
+            with self.preview_res_lock:                     # 화면 · 수거 스레드가 같은 결과를 두 번 받지 않게
+                return self._result(id_)
+        return self._result(id_)
+
+    def _result(self, id_: str) -> dict[str, Any]:
         if id_ in self.preview_done:
             return {"ok": True, "results": [], "cached": True}
         if id_.startswith("d-"):                             # 직접 보낸 작업: 결과를 이미 들고 있다
@@ -1558,7 +1631,9 @@ class Api:
                 for p in self.preview_jobs.pop(id_, []):
                     if self.pending_paths.get(p) == id_:
                         self.pending_paths.pop(p, None)
+                self.preview_at.pop(id_, None)
                 self.preview_done.add(id_)
+                self._save_preview_jobs()
             return r
         if id_ in self.grant_jobs:                         # 업로드 도구 등록 결과
             folder = self.grant_jobs.pop(id_)
@@ -1929,6 +2004,15 @@ def serve(root: Path, port: int = 8790, open_browser: bool = True) -> int:
             except Exception as e:
                 echo("그룹 주기 확인 실패: %s" % e)
     threading.Thread(target=ticker, daemon=True).start()
+
+    def collector() -> None:                                # 미리보기 결과 수거 (5초마다, 기다리는 것이 있을 때만 GitHub 에 묻는다)
+        while SERVER[0] is srv:
+            time.sleep(5)
+            try:
+                api.collect_previews()
+            except Exception as e:
+                echo("미리보기 결과 확인 실패: %s" % e)
+    threading.Thread(target=collector, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -127,3 +127,44 @@ class PreviewSplitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreviewCollectTest(unittest.TestCase):
+    def test_restart_does_not_rerequest_and_results_are_collected(self):
+        """프로그램을 다시 시작해도 TV 가 받고 있는 파일을 또 요청하지 않고, 화면이 기다리지 않아도 결과를 받아 캐시에 넣는다"""
+        from .test_relay import fake_tv_process
+        fake = FakeGitHub()
+        old = os.environ.get("TVRELAY_GITHUB_API")
+        os.environ["TVRELAY_GITHUB_API"] = fake.base
+        try:
+            root = Path(tempfile.mkdtemp())
+            cfg = config.setup("tok", "o/relay", "tv1", root)
+            gh = GitHub(cfg.repo, cfg.token, base=fake.base)
+            box = Box(cfg.key)
+            store = {"a/icon.png": b"icon-a", "a/index.html": b"<h1>a</h1>"}
+            publish_state_h(gh, box, "tv1", store)
+            api = ui.Api(root)
+            api.state()
+            r = api.request_preview({"paths": list(store), "auto": True})
+            self.assertEqual(len(r["ids"]), 1)
+            api2 = ui.Api(root)                                   # 다시 시작
+            api2.state()
+            r2 = api2.request_preview({"paths": list(store), "auto": True})
+            self.assertEqual(r2["ids"], r["ids"])                 # 같은 작업을 기다린다 (새로 요청하지 않음)
+            self.assertEqual(len(gh.matching("relay/tv1/job/")), 1)
+            self.assertEqual(api2.collect_previews(), 0)           # TV 가 아직
+            fake_tv_process(gh, box, "tv1", store)
+            api2.relay()._res = None
+            self.assertEqual(api2.collect_previews(), 1)           # 화면 없이 받아 둠
+            self.assertEqual(gh.matching("relay/tv1/res/"), [])
+            self.assertEqual(api2.request_preview({"paths": list(store), "auto": True}), {"ready": True})
+            a3 = ui.Api(root)
+            a3._cur_tv()
+            self.assertEqual(a3.preview_jobs, {})                 # 기록도 비워짐
+            self.assertEqual(api2.result(r["ids"][0]).get("cached"), True)
+        finally:
+            if old is None:
+                os.environ.pop("TVRELAY_GITHUB_API", None)
+            else:
+                os.environ["TVRELAY_GITHUB_API"] = old
+            fake.close()
