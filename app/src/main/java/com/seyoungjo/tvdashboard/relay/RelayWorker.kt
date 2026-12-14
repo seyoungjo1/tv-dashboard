@@ -406,6 +406,7 @@ object RelayWorker {
     }
 
     private fun processOnce(ctx: Context, c: JobSource, ops: FileOps, job: RelayClient.Job, readOnly: Boolean = false) {
+        val tStart = System.currentTimeMillis()               // TV 가 이 작업을 가져가기 시작한 시각 (PC 전송 결과에 표시)
         val (manifest, files) = try {
             c.open(job)
         } catch (e: SecurityException) {
@@ -447,8 +448,14 @@ object RelayWorker {
             }
             results.put(r)
         }
+        val tApplied = System.currentTimeMillis()
+        var bytesIn = 0L
+        for (i in 0 until results.length()) bytesIn += results.getJSONObject(i).optLong("size", 0)
+        // 걸린 시간 기록: PC 가 '보냄 → TV 시작(대기) → 다 받음(속도) → 반영' 으로 보여 준다 — 어디서 느렸는지 추측하지 않게
+        val timing = JSONObject().put("start", tStart).put("applied", tApplied).put("bytes", bytesIn)
+            .put("app", com.seyoungjo.tvdashboard.BuildConfig.VERSION_NAME)
         val result = JSONObject().put("v", 1).put("id", job.id).put("ok", allOk).put("results", results)
-            .put("time", System.currentTimeMillis())
+            .put("time", tApplied).put("timing", timing)
         try {
             c.writeResult(job.id, result, attachments, alive = { (c as? RelayClient)?.alive(job) ?: true })
         } finally {

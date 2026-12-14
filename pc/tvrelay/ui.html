@@ -2019,12 +2019,22 @@
       try {
         const r = await api('GET', '/api/result?id=' + encodeURIComponent(id));
         if (j && j.lost) { j.note = j.lost; delete j.lost; renderJobs(); }   // 잠깐 끊겼다 다시 닿음 → 원래 안내로
-        if (r.pending) continue;
+        if (r.pending) {
+          // 기다리는 동안: 몇 분째인지 · TV 가 먼저 처리할 작업이 몇 개인지 · TV 가 가져가 처리 중인지 (TV 중계 오류가 있으면 그것도)
+          if (j && j.st === 'wait' && !j.lost) {
+            const sec = Math.round((Date.now() - j.at) / 1000), el = sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`;
+            const where = r.inBox === false ? 'TV 가 가져가 처리 중' : r.ahead ? `TV 가 먼저 처리할 작업 ${r.ahead}개 대기` : r.ahead === 0 ? 'TV 가 다음 확인(10초마다) 때 가져감' : '';
+            const rerr = state?.relay?.error && state.relay.errorAt > (state.relay.jobAt || 0) && Date.now() - state.relay.errorAt < 600000 ? ` · ⚠ TV 오류: ${state.relay.error}` : '';
+            j.note = `GitHub 에 맡김 · ${el}째 기다리는 중` + (where ? ' · ' + where : '') + rerr;
+            renderJobs();
+          }
+          continue;
+        }
         if (j && j.st === 'cancel') return;
         const fails = (r.results || []).filter(x => !x.ok);
         if (!j) return;
         j.st = r.ok ? 'ok' : 'bad'; j.done = Date.now();
-        j.note = r.ok ? 'TV 에 반영됨' : '실패: ' + fails.map(x => `${x.path || x.op} (${x.error})`).join(', ');
+        j.note = (r.ok ? 'TV 에 반영됨' : '실패: ' + fails.map(x => `${x.path || x.op} (${x.error})`).join(', ')) + (r.timelineText ? ' — ' + r.timelineText : '');
         if (!r.ok) { j.unseen = true; toast('실패 — ' + j.desc + ' (아래 [전송 결과]에서 확인)', true); dockOpen(true); }
         (r.results || []).filter(x => x.file).forEach(x => { const a = document.createElement('a'); a.href = x.file; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); j.note += ' · 저장: ' + x.saved; });
         (r.results || []).filter(x => x.message).forEach(x => j.note += ' · ' + x.message);

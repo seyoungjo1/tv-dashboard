@@ -1111,6 +1111,8 @@ class Api:
             except OSError:
                 pass
         echo("보냄: %s — TV 가 가져가면 결과가 표시됩니다" % id_)
+        self._upload_log({"ev": "sent", "id": id_, "at": time.time(), "bytes": job.size,
+                          "paths": [str(op.get("path") or op.get("op")) for op in job.ops][:20]})
         for kind, a in rec:
             if kind == "put":
                 self.queued[a[0]] = {"h": versions.sha(a[1]), "id": id_, "at": time.time()}
@@ -1674,6 +1676,74 @@ class Api:
                 return self._result(id_)
         return self._result(id_)
 
+    # ── 업로드 내역 (out/tv/<tv>/uploads.jsonl): 보냄 · TV 시작 · 다 받음 · 반영 시각 — 어디서 느렸는지 기록으로 보이게 ──
+    def _upload_log(self, ev: dict[str, Any]) -> None:
+        try:
+            p = config.tv_dir(self.root, self._cur_tv()) / "uploads.jsonl"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as fp:
+                fp.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    _pend_cache: tuple[float, list[str]] | None = None
+
+    def _pending_ids(self) -> list[str] | None:
+        """우편함에 남은 작업 id (8초 동안 재사용 — 여러 작업이 3초마다 물어도 GitHub 호출은 가끔만)"""
+        c = self._pend_cache
+        if c and time.time() - c[0] < 8:
+            return c[1]
+        try:
+            ids = sorted(str(i) for i in self.relay().pending())
+        except Exception:
+            return None
+        self._pend_cache = (time.time(), ids)
+        return ids
+
+    @staticmethod
+    def timeline(id_: str, r: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+        """보냄(id 시각) → TV 시작 → TV 다 받음·반영 → PC 가 결과 받음. 초 단위 간격과 받기 속도"""
+        now = now or time.time()
+        try:
+            sent = int(str(id_).split("-")[0]) / 1000
+        except ValueError:
+            return {}
+        t = r.get("timing") or {}
+        out: dict[str, Any] = {"sent": sent, "done": now}
+        if t.get("start"):
+            start, applied = t["start"] / 1000, (t.get("applied") or t["start"]) / 1000
+            got = int(t.get("bytes") or 0)
+            out.update({"start": start, "applied": applied, "bytes": got, "wait": max(0.0, start - sent),
+                        "work": max(0.0, applied - start), "app": t.get("app")})
+            if got and applied > start:
+                out["kbps"] = got / 1024 / (applied - start)
+        out["total"] = max(0.0, now - sent)
+        return out
+
+    @staticmethod
+    def timeline_text(tl: dict[str, Any]) -> str:
+        if not tl:
+            return ""
+        def dur(x: float) -> str:
+            x = int(round(x))
+            return "%d분 %d초" % (x // 60, x % 60) if x >= 60 else "%d초" % x
+        hm = lambda t: time.strftime("%H:%M:%S", time.localtime(t))
+        if "start" not in tl:
+            return "보냄 %s → 반영 확인 %s (총 %s · TV 앱이 오래돼 단계별 시간 없음)" % (hm(tl["sent"]), hm(tl["done"]), dur(tl["total"]))
+        sp = (" · %.0fKB, 초당 %.0fKB" % (tl["bytes"] / 1024, tl["kbps"])) if tl.get("kbps") else ""
+        return "보냄 %s → TV 가져가기 시작 %s (대기 %s) → TV 반영 %s (받기·쓰기 %s%s) · 총 %s" % (
+            hm(tl["sent"]), hm(tl["start"]), dur(tl["wait"]), hm(tl["applied"]), dur(tl["work"]), sp, dur(tl["total"]))
+
+    def _log_timeline(self, id_: str, r: dict[str, Any]) -> None:
+        tl = self.timeline(id_, r)
+        if not tl:
+            return
+        r["timeline"] = tl
+        r["timelineText"] = self.timeline_text(tl)
+        self._upload_log({"ev": "done", "id": id_, "ok": bool(r.get("ok")), **{k: v for k, v in tl.items() if k != "app"}})
+        if id_ not in self.preview_jobs:
+            echo("  " + r["timelineText"])
+
     def _result(self, id_: str) -> dict[str, Any]:
         if id_ in self.preview_done:
             return {"ok": True, "results": [], "cached": True}
@@ -1690,7 +1760,14 @@ class Api:
             fin = getattr(rl, "finished", None)
             r = rl.result(id_) if fin is None or id_ in fin() else None
         if r is None:
-            return {"pending": True}
+            out: dict[str, Any] = {"pending": True}
+            if not id_.startswith(("d-", outbox.PREFIX)):
+                ids = self._pending_ids()
+                if ids is not None:
+                    out["ahead"] = len([i for i in ids if i < id_])          # TV 가 이것보다 먼저 처리할 작업 수
+                    out["inBox"] = id_ in ids                                # 우편함에 아직 있는가 (없으면 TV 가 가져가 처리 중)
+            return out
+        self._log_timeline(id_, r)
         if any(q.get("id") == id_ for q in self.queued.values()):
             self._settle_queued(id_)
         if id_ in self.preview_jobs:

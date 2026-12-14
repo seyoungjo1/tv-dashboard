@@ -1,7 +1,5 @@
 package com.seyoungjo.tvdashboard.relay
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -14,7 +12,9 @@ import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
@@ -32,93 +32,121 @@ class RelayGitHubTest {
     private val crypto = RelayCrypto(key)
     private val tv = "osan1"
 
-    private lateinit var server: HttpServer
+    private lateinit var server: ServerSocket
     private val objects = HashMap<String, Any>()            // sha → ByteArray(blob) | JSONObject(tree/commit)
     private val refs = LinkedHashMap<String, String>()      // "heads/…" → sha
     private val paths = ArrayList<String>()
     private val blobSizes = ArrayList<Int>()
-    val fail400 = AtomicInteger(0)                          // 다음 POST git/blobs 몇 번을 400 으로 거절할지
-    var onBlobRead: ((String) -> Unit)? = null
+    private val fail400 = AtomicInteger(0)                  // 다음 POST git/blobs 몇 번을 400 으로 거절할지
+    @Volatile private var onBlobRead: ((String) -> Unit)? = null
 
-    private fun sha(data: ByteArray) = MessageDigest.getInstance("SHA-1").digest(data).joinToString("") { "%02x".format(it) }
+    private class Reply(val code: Int, val body: ByteArray = ByteArray(0), val type: String = "application/json")
 
-    private fun send(x: HttpExchange, code: Int, body: ByteArray = ByteArray(0), type: String = "application/json") {
-        x.responseHeaders.add("Content-Type", type)
-        x.sendResponseHeaders(code, if (body.isEmpty()) -1 else body.size.toLong())
-        if (body.isNotEmpty()) x.responseBody.use { it.write(body) } else x.close()
+    private fun sha(data: ByteArray): String = MessageDigest.getInstance("SHA-1").digest(data).joinToString("") { "%02x".format(it) }
+    private fun js(o: Any): ByteArray = o.toString().toByteArray(Charsets.UTF_8)
+
+    /** 가짜 GitHub: 요청 하나 처리 */
+    private fun handle(m: String, path: String, body: ByteArray): Reply {
+        synchronized(paths) { paths.add("$m $path") }
+        if (m == "POST" && path == "git/blobs") {
+            if (fail400.getAndUpdate { v -> if (v > 0) v - 1 else 0 } > 0) {
+                return Reply(400, "<html><body>Bad Request</body></html>".toByteArray(), "text/html")
+            }
+            val data = Base64.getDecoder().decode(JSONObject(String(body, Charsets.UTF_8)).getString("content"))
+            val s = sha(data)
+            synchronized(objects) { objects[s] = data; blobSizes.add(data.size) }
+            return Reply(201, js(JSONObject().put("sha", s)))
+        }
+        if (m == "POST" && (path == "git/trees" || path == "git/commits")) {
+            val o = JSONObject(String(body, Charsets.UTF_8))
+            val s = sha(body)
+            synchronized(objects) { objects[s] = o }
+            return Reply(201, js(JSONObject().put("sha", s)))
+        }
+        if (m == "POST" && path == "git/refs") {
+            val o = JSONObject(String(body, Charsets.UTF_8))
+            val r = o.getString("ref").removePrefix("refs/")
+            synchronized(refs) {
+                if (refs.containsKey(r)) return Reply(422, js(JSONObject().put("message", "Reference already exists")))
+                refs[r] = o.getString("sha")
+            }
+            return Reply(201, js(JSONObject()))
+        }
+        if (m == "DELETE" && path.startsWith("git/refs/")) {
+            val gone = synchronized(refs) { refs.remove(path.removePrefix("git/refs/")) }
+            return if (gone != null) Reply(204) else Reply(422, js(JSONObject()))
+        }
+        if (m == "GET" && path.startsWith("git/matching-refs/")) {
+            val pre = path.removePrefix("git/matching-refs/")
+            val arr = JSONArray()
+            synchronized(refs) {
+                for ((k, v) in refs) if (k.startsWith(pre)) arr.put(JSONObject().put("ref", "refs/$k").put("object", JSONObject().put("sha", v)))
+            }
+            return Reply(200, js(arr))
+        }
+        if (m == "GET" && path.startsWith("git/ref/")) {
+            val v = synchronized(refs) { refs[path.removePrefix("git/ref/")] }
+            return if (v == null) Reply(404, js(JSONObject().put("message", "Not Found")))
+            else Reply(200, js(JSONObject().put("object", JSONObject().put("sha", v))))
+        }
+        if (m == "GET" && (path.startsWith("git/commits/") || path.startsWith("git/trees/"))) {
+            val o = synchronized(objects) { objects[path.substringAfterLast('/')] }
+            return Reply(200, js(o as JSONObject))
+        }
+        if (m == "GET" && path.startsWith("git/blobs/")) {
+            val s = path.removePrefix("git/blobs/")
+            onBlobRead?.invoke(s)
+            val b = synchronized(objects) { objects[s] } as ByteArray
+            return Reply(200, b, "application/octet-stream")
+        }
+        return Reply(404, js(JSONObject()))
+    }
+
+    private fun serve(sock: Socket) {
+        sock.use { so ->
+            val inp = so.getInputStream()
+            fun line(): String {
+                val b = ByteArrayOutputStream()
+                while (true) {
+                    val c = inp.read()
+                    if (c < 0 || c == '\n'.code) break
+                    if (c != '\r'.code) b.write(c)
+                }
+                return b.toString("UTF-8")
+            }
+            val req = line().split(" ")
+            var len = 0
+            while (true) {
+                val h = line()
+                if (h.isEmpty()) break
+                if (h.lowercase().startsWith("content-length:")) len = h.substringAfter(':').trim().toInt()
+            }
+            val body = ByteArray(len)
+            var off = 0
+            while (off < len) { val n = inp.read(body, off, len - off); if (n < 0) break; off += n }
+            val path = java.net.URI(req[1]).rawPath.removePrefix("/repos/o/relay/")
+            val r = try { handle(req[0], path, body) } catch (e: Exception) { Reply(500, js(JSONObject().put("message", e.toString()))) }
+            val out = so.getOutputStream()
+            val text = if (r.code == 204) "No Content" else "X"
+            out.write(("HTTP/1.1 ${r.code} $text\r\nContent-Type: ${r.type}\r\nContent-Length: ${r.body.size}\r\nConnection: close\r\n\r\n").toByteArray())
+            out.write(r.body)
+            out.flush()
+        }
     }
 
     @Before fun start() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { x ->
-            try {
-                val path = x.requestURI.rawPath.removePrefix("/repos/o/relay/")
-                val m = x.requestMethod
-                synchronized(paths) { paths.add("$m $path") }
-                val body = x.requestBody.readBytes()
-                when {
-                    m == "POST" && path == "git/blobs" -> {
-                        if (fail400.getAndUpdate { maxOf(0, it - 1) } > 0) {
-                            send(x, 400, "<html><body>Bad Request</body></html>".toByteArray(), "text/html")
-                        } else {
-                            val data = Base64.getDecoder().decode(JSONObject(String(body)).getString("content"))
-                            val s = sha(data); synchronized(objects) { objects[s] = data; blobSizes.add(data.size) }
-                            send(x, 201, JSONObject().put("sha", s).toString().toByteArray())
-                        }
-                    }
-                    m == "POST" && (path == "git/trees" || path == "git/commits") -> {
-                        val o = JSONObject(String(body)); val s = sha(body)
-                        synchronized(objects) { objects[s] = o }
-                        send(x, 201, JSONObject().put("sha", s).toString().toByteArray())
-                    }
-                    m == "POST" && path == "git/refs" -> {
-                        val o = JSONObject(String(body)); val r = o.getString("ref").removePrefix("refs/")
-                        synchronized(refs) {
-                            if (refs.containsKey(r)) send(x, 422, "{\"message\":\"Reference already exists\"}".toByteArray())
-                            else { refs[r] = o.getString("sha"); send(x, 201, "{}".toByteArray()) }
-                        }
-                    }
-                    m == "DELETE" && path.startsWith("git/refs/") -> {
-                        val r = path.removePrefix("git/refs/")
-                        synchronized(refs) { if (refs.remove(r) != null) send(x, 204) else send(x, 422, "{}".toByteArray()) }
-                    }
-                    m == "GET" && path.startsWith("git/matching-refs/") -> {
-                        val pre = path.removePrefix("git/matching-refs/")
-                        val arr = JSONArray()
-                        synchronized(refs) { refs.filterKeys { it.startsWith(pre) }.forEach { (k, v) -> arr.put(JSONObject().put("ref", "refs/$k").put("object", JSONObject().put("sha", v))) } }
-                        send(x, 200, arr.toString().toByteArray())
-                    }
-                    m == "GET" && path.startsWith("git/ref/") -> {
-                        val r = path.removePrefix("git/ref/")
-                        val v = synchronized(refs) { refs[r] }
-                        if (v == null) send(x, 404, "{\"message\":\"Not Found\"}".toByteArray())
-                        else send(x, 200, JSONObject().put("object", JSONObject().put("sha", v)).toString().toByteArray())
-                    }
-                    m == "GET" && path.startsWith("git/commits/") -> {
-                        val o = synchronized(objects) { objects[path.removePrefix("git/commits/")] } as JSONObject
-                        send(x, 200, o.toString().toByteArray())
-                    }
-                    m == "GET" && path.startsWith("git/trees/") -> {
-                        val o = synchronized(objects) { objects[path.removePrefix("git/trees/")] } as JSONObject
-                        send(x, 200, o.toString().toByteArray())
-                    }
-                    m == "GET" && path.startsWith("git/blobs/") -> {
-                        val s = path.removePrefix("git/blobs/")
-                        onBlobRead?.invoke(s)
-                        send(x, 200, synchronized(objects) { objects[s] } as ByteArray, "application/octet-stream")
-                    }
-                    else -> send(x, 404, "{}".toByteArray())
-                }
-            } catch (e: Exception) {
-                send(x, 500, "{\"message\":\"${e.javaClass.simpleName}\"}".toByteArray())
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            while (!server.isClosed) {
+                val s = try { server.accept() } catch (e: Exception) { break }
+                Thread { serve(s) }.apply { isDaemon = true }.start()
             }
-        }
-        server.start()
+        }.apply { isDaemon = true }.start()
     }
 
-    @After fun stop() { server.stop(0) }
+    @After fun stop() { server.close() }
 
-    private fun api() = GitHubApi("o/relay", "tok", "http://127.0.0.1:${server.address.port}")
+    private fun api() = GitHubApi("o/relay", "tok", "http://127.0.0.1:${server.localPort}")
     private fun client() = RelayClient(api(), crypto, tv)
 
     /** PC 가 하는 것처럼 작업 하나를 우편함에 넣는다 (조각 = chunks) */

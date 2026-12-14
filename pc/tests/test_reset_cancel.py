@@ -105,3 +105,23 @@ class ResetCancelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimelineTest(unittest.TestCase):
+    def test_timeline_from_tv_timing(self):
+        from tvrelay.ui import Api
+        sent_ms = 1797226842756
+        r = {"ok": True, "timing": {"start": sent_ms + 348_000, "applied": sent_ms + 359_000, "bytes": 473710, "app": "1.11.6"}}
+        tl = Api.timeline("%d-abcdef" % sent_ms, r, now=sent_ms / 1000 + 365)
+        self.assertAlmostEqual(tl["wait"], 348, places=1)        # 보내고 TV 가 가져가기까지
+        self.assertAlmostEqual(tl["work"], 11, places=1)         # TV 가 받고 반영하기까지
+        self.assertAlmostEqual(tl["kbps"], 473710 / 1024 / 11, places=1)
+        text = Api.timeline_text(tl)
+        self.assertIn("대기 5분 48초", text)
+        self.assertIn("받기·쓰기 11초", text)
+        self.assertIn("초당 42KB", text)
+
+    def test_timeline_old_tv(self):
+        from tvrelay.ui import Api
+        tl = Api.timeline("1797226842756-abcdef", {"ok": True}, now=1797226842.756 + 90)
+        self.assertIn("단계별 시간 없음", Api.timeline_text(tl))
