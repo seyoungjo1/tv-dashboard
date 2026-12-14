@@ -1538,7 +1538,11 @@ class Api:
         elif id_.startswith(outbox.PREFIX):                # 블루투스 전용: 쌓아 둔 작업 (TV 에 닿아 보내면 결과가 생긴다)
             r = outbox.result(self.root, self._cur_tv(), id_)
         else:
-            r = self.relay().result(id_)
+            rl = self.relay()
+            # 결과 목록을 한 번에 보고(여러 작업·여러 창이 3초마다 묻더라도 GitHub 호출은 3초에 1번, 안 바뀌면 한도에 안 셈) 있는 것만 받는다.
+            # 예전에는 작업마다 따로 물어 기다리는 작업이 많으면 GitHub 호출 한도(시간당 5000, TV 와 같이 씀)를 다 써 TV 까지 멈췄다
+            fin = getattr(rl, "finished", None)
+            r = rl.result(id_) if fin is None or id_ in fin() else None
         if r is None:
             return {"pending": True}
         if any(q.get("id") == id_ for q in self.queued.values()):

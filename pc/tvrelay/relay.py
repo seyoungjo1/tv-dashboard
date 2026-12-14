@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -66,6 +67,8 @@ class Relay:
         self.gh = gh or GitHub(cfg.repo, cfg.token, base=os.environ.get("TVRELAY_GITHUB_API") or API)
         self.box = Box(cfg.key)
         self._state: tuple[str, dict[str, Any]] | None = None   # (상태 커밋 sha, 내용) — 같으면 다시 받지 않는다
+        self._res: tuple[float, set[str]] | None = None          # (확인 시각, 결과가 올라온 작업 id) — finished()
+        self._res_lock = threading.Lock()
 
     def _branch(self, kind: str, id_: str = "") -> str:
         return "relay/%s/%s" % (self.tv, kind) + ("/" + id_ if id_ else "")
@@ -93,6 +96,16 @@ class Relay:
         return [b.rsplit("/", 1)[-1] for b, _ in self.gh.matching(self._branch("job") + "/")]
 
     # ── 결과 ──
+    def finished(self, max_age: float = 3.0) -> set[str]:
+        """TV 가 결과를 올린 작업 id 들. 결과 브랜치 목록을 한 번에(바뀌지 않았으면 304 — 호출 한도에 안 셈) 보고
+        max_age 초 안에 본 것은 다시 묻지 않는다. 작업마다 따로 묻던 것(결과가 없으면 404 — 한도에 셈)을 대신한다."""
+        with self._res_lock:
+            now = time.time()
+            if self._res is None or now - self._res[0] > max_age:
+                pre = self._branch("res") + "/"
+                self._res = (now, {b[len(pre):] for b, _ in self.gh.matching(pre)})
+            return self._res[1]
+
     def result(self, id_: str, keep: bool = False) -> dict[str, Any] | None:
         """결과가 아직 없으면 None. 있으면 풀어서 돌려주고(내려받기 파일은 'data' 에 bytes) res 브랜치를 지운다."""
         branch = self._branch("res", id_)
@@ -109,6 +122,9 @@ class Relay:
                 r["data"] = data
         if not keep:
             self.gh.delete_branch(branch)
+            with self._res_lock:
+                if self._res is not None:
+                    self._res[1].discard(id_)
         return res
 
     def wait(self, id_: str, timeout: float = 180, poll: float = 3, echo: Callable[[str], None] | None = None) -> dict[str, Any] | None:

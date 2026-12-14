@@ -30,7 +30,7 @@ class GitHub:
     def request(self, method: str, path: str, body: Any = None, raw: bool = False,
                 ok: tuple[int, ...] = (200, 201, 204)) -> tuple[int, bytes]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        cacheable = method == "GET" and path.startswith("git/ref/")
+        cacheable = method == "GET" and (path.startswith("git/ref/") or path.startswith("git/matching-refs/"))
         cached = self._etags.get(path) if cacheable else None
         req = urllib.request.Request(
             "%s/repos/%s%s" % (self.base, self.repo, ("/" + path) if path else ""), data=data, method=method,

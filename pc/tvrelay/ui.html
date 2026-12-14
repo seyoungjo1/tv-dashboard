@@ -59,6 +59,9 @@
   .phead { background:#fff; border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .phead .path { font-weight:800; font-size:15px; flex:1; min-width:200px; word-break:break-all; }
   .pbody { flex:1; min-height:0; overflow:auto; padding:14px; position:relative; }
+  .idxdrop { margin:10px 10px 4px; padding:14px; border:2px dashed var(--accent); border-radius:10px; text-align:center; background:#f3fbfe; cursor:pointer; font-size:13px; }
+  .idxdrop.over { background:#c8ecfa; outline:2px solid var(--accent); }
+  .idxdrop b { font-size:15px; }
   .pbody.dropping { outline:3px dashed var(--accent); outline-offset:-10px; background:#e8f7fd; }
   .pbody iframe { width:100%; height:100%; border:0; background:#fff; border-radius:8px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
   .pbody img, .pbody video { max-width:100%; max-height:100%; display:block; margin:0 auto; background:repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 50%/16px 16px; }
@@ -274,6 +277,7 @@
       <input type="file" id="fileInput" multiple class="hidden">
       <input type="file" id="dirInput" webkitdirectory multiple class="hidden">
       <input type="file" id="replaceInput" class="hidden">
+      <input type="file" id="idxInput" accept=".html,.htm,text/html" class="hidden">
     </div>
     <div id="treeBody"></div>
   </aside>
@@ -560,7 +564,7 @@
   async function api(method, url, body, raw) {
     const opt = { method, headers: {} };
     if (body !== undefined) { if (raw) opt.body = body; else { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; } }
-    const r = await fetch(url, opt);
+    const r = await fetch(url, opt).catch((e) => { throw new Error('PC 프로그램(검은 창)에 닿지 않았습니다 — 검은 창이 켜져 있는지 보세요 (' + e.message + ')'); });
     const d = await r.json().catch(() => ({}));
     if (d.restart) {   // 디스크의 프로그램이 새 버전으로 바뀌었다 → 화면을 다시 시작해야 한다
       halt(d.error, d.supervised ? { label: '지금 다시 시작', onclick: restartNow } : null);
@@ -1579,9 +1583,33 @@
     await uploadDropped(e.dataTransfer, dir);
   });
   const pb = $('#pBody');
-  pb.addEventListener('dragover', (e) => { e.preventDefault(); pb.classList.add('dropping'); });
-  pb.addEventListener('dragleave', () => pb.classList.remove('dropping'));
-  pb.addEventListener('drop', async (e) => { e.preventDefault(); pb.classList.remove('dropping'); await uploadDropped(e.dataTransfer, targetDir()); });
+  pb.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    const z = e.target.closest('.idxdrop');
+    pb.querySelector('.idxdrop')?.classList.toggle('over', !!z);
+    pb.classList.toggle('dropping', !z);
+  });
+  pb.addEventListener('dragleave', (e) => { if (!pb.contains(e.relatedTarget)) { pb.classList.remove('dropping'); pb.querySelector('.idxdrop')?.classList.remove('over'); } });
+  pb.addEventListener('drop', async (e) => {
+    e.preventDefault(); pb.classList.remove('dropping');
+    const z = e.target.closest('.idxdrop');
+    if (z) { z.classList.remove('over'); await putIndex(e.dataTransfer, sel); return; }
+    await uploadDropped(e.dataTransfer, targetDir());
+  });
+  // 폴더의 index.html 넣기: 끌어다 놓은(또는 고른) 파일 하나를 이름과 상관없이 <폴더>/index.html 로 올린다.
+  // 폴더에 이름만 다른 index(Index.html · index.htm 등)가 있으면 같은 작업에서 지운다 (TV 는 index.html 을 먼저 보지만 헷갈리지 않게)
+  async function putIndex(src, dir) {
+    if (!dir) return;
+    const items = src && src.items ? [...src.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean) : [];
+    if (items.some(x => x.isDirectory)) { alert('폴더가 아니라 HTML 파일 하나를 끌어다 놓으세요.'); return; }
+    const files = [...(src.files || src)];
+    if (files.length !== 1) { alert(files.length ? `파일을 하나만 놓으세요 (${files.length}개를 놓았습니다).` : '파일이 없습니다.'); return; }
+    const f = files[0];
+    if (!/\.html?$/i.test(f.name) && !confirm(`「${f.name}」은 HTML 파일이 아닙니다.\n그래도 ${dir}/index.html 로 올릴까요?`)) return;
+    const target = join(dir, 'index.html');
+    const old = kids(dir).filter(k => !k.d && /^index\.html?$/i.test(base(k.p)) && k.p !== target).map(k => ({ op: 'delete', path: k.p }));
+    await stageAndSend([[target, new File([f], 'index.html', { type: 'text/html', lastModified: f.lastModified })]], `index.html 넣기: ${f.name} → ${target}`, old);
+  }
 
   async function uploadDropped(dt, dir) {
     const list = [];
@@ -1619,7 +1647,10 @@
     pb.dataset.for = sel;
     const seq = ++previewSeq;
     if (e.d) {
-      pb.innerHTML = '<div class="tiles">' + kids(e.p).map(k => `<div class="tile" data-go="${esc(k.p)}"><div class="ic">${k.d ? '📁' : icon(k.p)}</div>${esc(base(k.p))}<div class="hint">${k.d ? '' : size(k.s)}</div></div>`).join('') +
+      const idx = sel ? kids(sel).find(k => !k.d && /^index\.html?$/i.test(base(k.p))) : null;
+      pb.innerHTML = (sel ? `<div class="idxdrop" title="눌러서 파일을 고를 수도 있습니다"><b>📄 index.html 넣기</b><br>HTML 파일을 여기에 끌어다 놓으면 <b>파일 이름과 상관없이</b> 이 폴더의 index.html 로 올라갑니다` +
+        `<br><span class="hint">${idx ? `지금: ${esc(base(idx.p))} (${size(idx.s)}) — 새 파일로 바뀝니다` : '지금 이 폴더에는 index.html 이 없습니다'}</span></div>` : '') +
+        '<div class="tiles">' + kids(e.p).map(k => `<div class="tile" data-go="${esc(k.p)}"><div class="ic">${k.d ? '📁' : icon(k.p)}</div>${esc(base(k.p))}<div class="hint">${k.d ? '' : size(k.s)}</div></div>`).join('') +
         '</div>' + (kids(e.p).length ? '' : '<div class="loading">비어 있습니다. 파일을 여기로 끌어다 놓으세요.</div>');
       return;
     }
@@ -1635,7 +1666,12 @@
       pb.innerHTML = `<pre>${esc(t)}</pre>`;
     }
   }
-  pb.addEventListener('click', (e) => { const t = e.target.closest('[data-go]'); if (t) select(t.dataset.go); });
+  pb.addEventListener('click', (e) => {
+    if (e.target.closest('.idxdrop')) { idxDir = sel; $('#idxInput').value = ''; $('#idxInput').click(); return; }
+    const t = e.target.closest('[data-go]'); if (t) select(t.dataset.go);
+  });
+  let idxDir = '';
+  $('#idxInput').onchange = (e) => { if (e.target.files.length) putIndex(e.target.files, idxDir); };
 
   // ── 엑셀 붙여넣기 → JSON (직원용 업로드 HTML 과 같은 해석기 static/xlpaste.js) ──
   // 기존 파일은 PC 에 받아 둔 것(미리보기 캐시)을 쓰고, TV 와 버전이 다를 때만 다시 받는다. 같은 폴더의 다른 JSON 도 함께 받아 둔다.
@@ -1934,6 +1970,7 @@
       if (j && j.st === 'cancel') return;                 // [업로드 초기화]로 지운 작업
       try {
         const r = await api('GET', '/api/result?id=' + encodeURIComponent(id));
+        if (j && j.lost) { j.note = j.lost; delete j.lost; renderJobs(); }   // 잠깐 끊겼다 다시 닿음 → 원래 안내로
         if (r.pending) continue;
         if (j && j.st === 'cancel') return;
         const fails = (r.results || []).filter(x => !x.ok);
@@ -1946,7 +1983,14 @@
         renderJobs(); setTimeout(async () => { pb.dataset.for = '\u0000'; await loadState(); renderTv(true);
           if (ssActive) { if (ssVidsDirty || ssRestDirty || ssNoticeDirty || ssPanelsDirty) ssPageStatus(); else openScreensaver(ssDir); } }, 1500);   // 고치는 중이면 TV 내용으로 덮지 않는다
         return;
-      } catch (e) { j.note = e.message; renderJobs(); }
+      } catch (e) {
+        if (!j) continue;
+        // PC 프로그램과 잠깐 끊김(다시 시작·업데이트 중 등) — 작업은 GitHub 에 그대로 있으니 계속 확인한다. 안내를 'Failed to fetch' 로 덮어 두지 않는다
+        const net = e instanceof TypeError || /fetch|network|닿지 않았/i.test(e.message);
+        if (net) { if (!j.lost) j.lost = j.note; j.note = 'PC 프로그램과 잠깐 연결이 끊겨 다시 확인하는 중… (작업은 GitHub 에 그대로 있습니다)'; }
+        else j.note = e.message;
+        renderJobs();
+      }
     }
     if (j) { j.note = 'TV 가 아직 가져가지 않았습니다 — GitHub 에 맡겨져 있어 TV 가 켜지면 반영됩니다'; renderJobs(); }
   }
@@ -1997,13 +2041,13 @@
   async function loadLog() { try { $('#log').textContent = (await api('GET', '/api/log')).lines.join('\n'); } catch (_) {} }
 
   const staging = new Set();
-  async function stageAndSend(list, desc) {     // list: [[TV 경로, File]]
+  async function stageAndSend(list, desc, pre) {     // list: [[TV 경로, File]] · pre: 먼저 할 작업(지우기 등)
     if (!list.length) return;
     const key = list.map(([p, f]) => p + ':' + f.size + ':' + f.lastModified).join('|');
     if (staging.has(key)) return;               // 같은 파일을 올리는 중 (두 번 누름 · 두 번 끌어다 놓음)
     staging.add(key);
     try {
-      const ops = [], notes = [];
+      const ops = [...(pre || [])], notes = [];
       for (const [path, f] of list) {
         const s = await api('PUT', '/api/stage', f, true);
         if (/\.html?$/i.test(path) && $('#offlineOn').checked) {       // HTML: 바깥 자료를 받아 묶음 폴더로, 큰 그림 분리 (옛 묶음은 지우고 다시)

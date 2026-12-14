@@ -72,6 +72,19 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(c2.token, "tok2")
         self.assertEqual(config.load(self.tmp), c2)
 
+    def test_finished_lists_results_once(self):
+        """결과 확인은 결과 브랜치 목록 한 번으로 — 기다리는 작업이 많아도 GitHub 호출이 늘지 않는다"""
+        cfg = config.setup("tok", "o/relay", "osan", self.tmp)
+        gh = GitHub(cfg.repo, cfg.token, base=self.fake.base)
+        relay = Relay(cfg, gh)
+        ids = [relay.submit(Job().put("a/%d.txt" % i, b"x")) for i in range(3)]
+        self.assertEqual(relay.finished(max_age=0), set())
+        fake_tv_process(gh, Box(cfg.key), cfg.tv, {})
+        self.assertEqual(relay.finished(), set())                    # 3초 안에는 다시 묻지 않는다
+        self.assertEqual(relay.finished(max_age=0), set(ids))
+        self.assertTrue(relay.result(ids[0])["ok"])
+        self.assertEqual(relay.finished(), set(ids[1:]))             # 받아서 지운 것은 목록에서 뺀다
+
     def test_job_roundtrip_leaves_nothing(self):
         cfg = config.setup("tok", "o/relay", "osan", self.tmp)
         gh = GitHub(cfg.repo, cfg.token, base=self.fake.base)
